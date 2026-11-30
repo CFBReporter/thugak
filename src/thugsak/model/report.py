@@ -28,15 +28,33 @@ def _payload(r: Any) -> dict[str, Any]:
         return {}
 
 
-def _graded_rows(conn: Any, league: str | None, since: str | None = None, limit: int = 2000) -> list[dict[str, Any]]:
-    """Settled predictions with the numbers the page needs, newest first."""
+# Only what _graded_rows reads. `bets` (and, for the badge, `payload`) are
+# most of a row's size, and the badge is built for every game view.
+_GRADED_COLUMNS = (
+    "game_id, league, slate_date, as_of, matchup, model_version, "
+    "pred_home_points, pred_away_points, actual_home, actual_away"
+)
+
+
+def _graded_rows(
+    conn: Any, league: str | None, since: str | None = None, limit: int = 2000,
+    *, book: bool = True,
+) -> list[dict[str, Any]]:
+    """Settled predictions with the numbers the page needs, newest first.
+
+    `book=False` skips the sportsbook comparison (and the payload it is read
+    from); the book_miss_* fields are then None."""
+    cols = _GRADED_COLUMNS + (", payload" if book else "")
     out = []
-    for r in store.settled_predictions(conn, league, since=since, limit=limit):
+    for r in store.settled_predictions(conn, league, since=since, limit=limit, columns=cols):
         if r["pred_home_points"] is None or r["actual_home"] is None:
             continue
         ph, pa = float(r["pred_home_points"]), float(r["pred_away_points"])
         ah, aa = float(r["actual_home"]), float(r["actual_away"])
-        mkt = next((a for a in _payload(r).get("anchors", []) if a.get("name") == "market"), None)
+        mkt = (
+            next((a for a in _payload(r).get("anchors", []) if a.get("name") == "market"), None)
+            if book else None
+        )
         pm, pt, am, at = ph - pa, ph + pa, ah - aa, ah + aa
         out.append({
             "game_id": r["game_id"],
@@ -102,16 +120,24 @@ def overview_conn(conn: Any, league: str) -> dict[str, Any]:
 
 
 def badge_conn(conn: Any, league: str) -> dict[str, Any]:
-    """The one line under a predicted score: version, when, recent average miss."""
-    o = overview_conn(conn, league)
-    recent = o["live_4_weeks"] if o["live_4_weeks"].get("n", 0) >= 10 else (o["holdout"] or {})
+    """The one line under a predicted score: version, when, recent average miss.
+
+    Built for every game view, so it reads only what it shows: the last four
+    weeks without the sportsbook comparison, not overview_conn's full history.
+    """
+    run = store.active_model_run(conn, league)
+    m = (run or {}).get("metrics") or {}
+    holdout = (m.get("candidate") or {}).get("with_market") if run else None
+    live = _summary(_graded_rows(conn, league, since=_since(28), book=False))
+    use_live = live.get("n", 0) >= 10
+    recent = live if use_live else (holdout or {})
     return {
-        "version": o["version"],
-        "live_since": o["live_since"],
+        "version": run["version"] if run else "v1",
+        "live_since": run["trained_at"] if run else None,
         "avg_miss_margin": recent.get("mae_margin"),
         "avg_miss_total": recent.get("mae_total"),
-        "avg_miss_basis": ("live, last 4 weeks" if o["live_4_weeks"].get("n", 0) >= 10
-                           else "replayed recent games" if o["holdout"] else None),
+        "avg_miss_basis": ("live, last 4 weeks" if use_live
+                           else "replayed recent games" if holdout else None),
     }
 
 

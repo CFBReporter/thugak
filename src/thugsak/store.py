@@ -13,6 +13,7 @@ rather than being re-implemented per caller.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Iterable, Sequence
 from contextlib import contextmanager
@@ -770,20 +771,36 @@ READ_CACHE_TTL = 300.0
 _ACTIVE_MODEL_CACHE: dict[tuple[str, str], tuple[float, Any]] = {}
 _HISTORY_CACHE: dict[tuple[Any, ...], tuple[float, list[Any]]] = {}
 _CALIBRATION_CACHE: dict[tuple[str, str], tuple[float, dict[str, float]]] = {}
+# A league's completed games (one season, or all), loaded once and filtered
+# by cutoff in Python. The ratings solve asks for a different cutoff per game,
+# so keying on the cutoff re-downloaded the whole season ~50 times an hour.
+_SEASON_GAMES_CACHE: dict[tuple[Any, ...], tuple[float, list[Any]]] = {}
+# Graded predictions, for the model badge shown on every game view.
+_PREDICTIONS_CACHE: dict[tuple[Any, ...], tuple[float, list[Any]]] = {}
+
+# Whole-word table names: a bare `"games" in sql` also matched every
+# `player_games` upsert, which dropped these caches hundreds of times a run.
+_GAMES_TABLE_RE = re.compile(r"\b(games|team_game_stats)\b")
+_PREDICTIONS_TABLE_RE = re.compile(r"\bpredictions\b")
 
 
 def invalidate_read_caches() -> None:
     _HISTORY_CACHE.clear()
     _CALIBRATION_CACHE.clear()
     _ACTIVE_MODEL_CACHE.clear()
+    _SEASON_GAMES_CACHE.clear()
+    _PREDICTIONS_CACHE.clear()
 
 
 def _on_db_write(sql: str) -> None:
     s = sql.lower()
-    if "team_game_stats" in s or "games" in s:
+    if _GAMES_TABLE_RE.search(s):
         _HISTORY_CACHE.clear()
+        _SEASON_GAMES_CACHE.clear()
         GAME_LOOKUP_CACHE.clear()
         GAME_INDEX.clear()
+    if _PREDICTIONS_TABLE_RE.search(s):
+        _PREDICTIONS_CACHE.clear()
     if "calibration" in s:
         _CALIBRATION_CACHE.clear()
     if "model_runs" in s:
@@ -1048,6 +1065,22 @@ def games_before(
 ) -> list[sqlite3.Row]:
     """Completed games that started strictly before `as_of`."""
     _check_asof(as_of)
+    if is_postgres(conn):
+        # Egress: load the league's completed games once (cached, dropped on
+        # any `games` write) and apply the cutoff here, rather than paying to
+        # download the season again for every cutoff.
+        sql = "SELECT * FROM games WHERE league=? AND completed=1"
+        sargs: list[Any] = [league]
+        if season is not None:
+            sql += " AND season=?"
+            sargs.append(season)
+        sql += " ORDER BY start_time DESC"
+        rows = _cached(
+            _SEASON_GAMES_CACHE, (db_ident(conn), league, season),
+            lambda: list(conn.execute(sql, sargs)),
+        )
+        out = [r for r in rows if r["start_time"] is not None and r["start_time"] < as_of]
+        return out[:limit] if limit else out
     q = ["SELECT * FROM games WHERE league=? AND completed=1 AND start_time < ?"]
     args: list[Any] = [league, as_of]
     if season is not None:
@@ -1379,10 +1412,14 @@ def settled_predictions(
     *,
     since: str | None = None,
     limit: int = 500,
+    columns: str = "*",
 ) -> list[sqlite3.Row]:
     """Graded predictions, newest first. Reads only the predictions table, so
-    it keeps working after the games behind it have been pruned."""
-    q = ["SELECT * FROM predictions WHERE settled_at IS NOT NULL"]
+    it keeps working after the games behind it have been pruned.
+
+    `columns` narrows the select: the `bets` and `payload` JSON are most of
+    a row's ~1.7 KB, and most readers need neither."""
+    q = [f"SELECT {columns} FROM predictions WHERE settled_at IS NOT NULL"]
     args: list[Any] = []
     if league:
         q.append("AND league=?")
@@ -1392,7 +1429,14 @@ def settled_predictions(
         args.append(since)
     q.append("ORDER BY COALESCE(slate_date, as_of) DESC LIMIT ?")
     args.append(limit)
-    return list(conn.execute(" ".join(q), args))
+    sql = " ".join(q)
+    if not is_postgres(conn):
+        return list(conn.execute(sql, args))
+    rows = _cached(
+        _PREDICTIONS_CACHE, (db_ident(conn), sql, tuple(args)),
+        lambda: list(conn.execute(sql, args)),
+    )
+    return list(rows)
 
 
 def predictions_for(conn: sqlite3.Connection, game_id: str) -> list[sqlite3.Row]:
