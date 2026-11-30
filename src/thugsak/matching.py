@@ -1016,6 +1016,15 @@ def preload_games(conn: Any, league: str, lo: str, hi: str) -> int:
     """
     import time as _time
 
+    # Already loaded and still fresh: every list_games / game view matches
+    # Kalshi markets, and reloading the same 25-day window each time was the
+    # largest remaining egress cost. Game writes drop the index (upsert_game,
+    # store._on_db_write), so a fresh one is never stale for this process.
+    idx = store.GAME_INDEX.get((store.db_ident(conn), league))
+    if (idx is not None and _time.monotonic() - idx[0] < store.GAME_LOOKUP_TTL
+            and idx[1] <= lo and idx[2] >= hi):
+        return sum(len(v) for v in idx[3].values())
+
     rows = conn.execute(
         """SELECT * FROM games WHERE league=?
              AND COALESCE(slate_date, substr(start_time,1,10)) BETWEEN ? AND ?""",
