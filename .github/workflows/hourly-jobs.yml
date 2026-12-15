@@ -82,7 +82,7 @@ jobs:
       id-token: write
     environment:
       name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy_retry.outputs.page_url }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -114,5 +114,48 @@ jobs:
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: web/dist
+      # deploy-pages sometimes reports "Found 0 artifact(s)" moments after a
+      # successful upload -- GitHub's artifact listing lagging. One failed
+      # deploy used to leave the site stale until the next run (up to a day
+      # when scheduled runs are dropped), so wait and try once more.
       - id: deploy
+        continue-on-error: true
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+      - name: Wait before retrying the deploy
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 90
+      - id: deploy_retry
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
+  # GitHub drops most scheduled runs on a busy public repo (about 2 of the 19
+  # a day actually started in December 2026), so each run queues the next
+  # one itself: sleep to the next :07 and dispatch. A workflow_dispatch sent
+  # with GITHUB_TOKEN is one of the events allowed to start a new run. The
+  # concurrency group keeps at most one run pending, so a cron run and a
+  # chained one merge instead of doubling up. The chain stops outside the
+  # 13:00-07:59 UTC window; the morning cron restarts it.
+  next:
+    needs: [run, site]
+    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    permissions:
+      actions: write
+    steps:
+      - name: Sleep to the next :07, then dispatch the next run
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          now=$(date -u +%s)
+          target=$(( now / 3600 * 3600 + 420 ))
+          if [ "$target" -le "$now" ]; then target=$(( target + 3600 )); fi
+          hour=$(date -u -d "@$target" +%H)
+          case "$hour" in
+            08|09|10|11|12)
+              echo "Next slot ${hour}:07 UTC is outside the window; the cron restarts the chain."
+              exit 0 ;;
+          esac
+          echo "Sleeping $(( target - now ))s until ${hour}:07 UTC"
+          sleep $(( target - now ))
+          gh workflow run hourly-jobs.yml --repo "$GITHUB_REPOSITORY" --ref main

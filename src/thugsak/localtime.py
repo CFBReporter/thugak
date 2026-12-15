@@ -39,6 +39,7 @@ __all__ = [
     "local_date",
     "now_local",
     "parse_ts",
+    "slate_date_for",
     "to_local",
     "today_local",
     "tz_abbrev",
@@ -86,6 +87,33 @@ def local_date(ts: str | datetime | int | float) -> str:
     This is the slate date: the date a person would say a game is on.
     """
     return to_local(ts).strftime("%Y-%m-%d")
+
+
+# A start before this Central hour on the day after the requested date is a
+# late-night spillover (Hawaii, late West Coast) and stays on that slate.
+SPILLOVER_HOUR = 6
+
+
+def slate_date_for(start_time: str | None, requested: str) -> str:
+    """The slate a scoreboard game belongs to, given the date ESPN was asked for.
+
+    ESPN files a past-midnight tip-off under the evening before, so the
+    requested date wins for those. But its college-football scoreboard is
+    week-based -- asked for one bowl-season day it returns the whole week --
+    so a game whose Central date is otherwise different gets its own date.
+    """
+    if not start_time:
+        return requested
+    try:
+        local = to_local(start_time)
+        req = date.fromisoformat(requested)
+    except (ValueError, TypeError):
+        return requested
+    if local.date() == req:
+        return requested
+    if local.date() == req + timedelta(days=1) and local.hour < SPILLOVER_HOUR:
+        return requested
+    return local.strftime("%Y-%m-%d")
 
 
 def tz_abbrev(ts: str | datetime | int | float | None = None) -> str:

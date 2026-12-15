@@ -281,3 +281,21 @@ def test_gate_saves_the_hourly_snapshot(db, monkeypatch):
     with store.connect(db, readonly=True) as conn:
         snap = tools.load_price_snapshot(conn, L, "2026-11-14")
     assert snap["prices"]["nba:espn:1"]["home_win_price"] == 0.55
+
+
+def test_a_week_long_scoreboard_files_each_game_under_its_own_date(db):
+    """NCAAF bowl season: ESPN answers a one-day request with the whole week.
+    Each game must land on its own Central date, and a second identical
+    refresh must still write nothing."""
+    week = [
+        _Game(espn_id="1", start_time="2026-12-15T22:30Z"),
+        _Game(espn_id="2", start_time="2026-12-19T20:30Z",
+              home=_Team("3", "MIA", "Miami Heat"), away=_Team("4", "LAL", "Los Angeles Lakers")),
+    ]
+    with store.connect(db) as conn:
+        tools.store_scoreboard(conn, L, "2026-12-15", week)
+        conn.commit()
+        assert store.get_game(conn, "nba:espn:1")["slate_date"] == "2026-12-15"
+        assert store.get_game(conn, "nba:espn:2")["slate_date"] == "2026-12-19"
+        again = tools.store_scoreboard(conn, L, "2026-12-15", week)
+    assert again == {"written": 0, "unchanged": 2, "skipped": 0}
