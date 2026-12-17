@@ -68,3 +68,96 @@ def test_latest_row_per_game_wins():
         {"game_id": "g", "as_of": "2026-11-11T23:00", "the_call": None},
     ]
     assert [r["the_call"] for r in latest_per_game(rows)] == ["Bet B at 1"]
+
+
+# --------------------------------------------------------------------------
+# the scorecard over stored predictions
+# --------------------------------------------------------------------------
+
+from thugsak import store  # noqa: E402
+from thugsak.model.scorecard import scorecard_conn  # noqa: E402
+
+L = "nba"
+
+
+@pytest.fixture
+def db(tmp_path):
+    path = tmp_path / "t.db"
+    store.init_db(path)
+    return path
+
+
+def _bet(home, cost, name="Home wins"):
+    return {"slot": "moneyline_home", "recommendation": "BET", "bet": name,
+            "all_in_cost": cost, "kind": "game", "side": "yes",
+            "threshold": None, "subject_team": home}
+
+
+def _picked_game(conn, gid, day, *, home_won, calls):
+    """A finished game with one stored prediction per (as_of, bet) in `calls`."""
+    home, away = f"nba:{gid}H", f"nba:{gid}A"
+    store.upsert_game(conn, {
+        "game_id": gid, "league": L, "season": 2027, "season_type": "regular",
+        "start_time": f"{day}T23:00:00+00:00", "home_team": home, "away_team": away,
+        "home_score": 110 if home_won else 100, "away_score": 100 if home_won else 110,
+        "completed": 1, "neutral_site": 0, "source": "test", "slate_date": day,
+    })
+    for as_of, bet in calls:
+        store.save_prediction(conn, {
+            "game_id": gid, "league": L, "as_of": as_of, "model_version": "v1",
+            "pred_home_points": 105, "pred_away_points": 100, "pred_spread": 5,
+            "pred_total": 205, "matchup": f"{gid}A @ {gid}H", "slate_date": day,
+            "home_team": home, "away_team": away,
+        })
+        bets = [bet(home)] if bet else []
+        call = f"Bet {bets[0]['bet']} at 0.40" if bets else "Do not bet this game."
+        store.record_bets(conn, gid, as_of, bets=bets, the_call=call)
+
+
+def test_scorecard_counts_one_pick_per_game_and_money(db):
+    with store.connect(db) as conn:
+        # g1: an early read picked the away side (would lose); the last read
+        # before kickoff picked the home side at 0.42, which won.
+        _picked_game(conn, "g1", "2026-11-11", home_won=True, calls=[
+            ("2026-11-11T20:00:00+00:00", lambda h: {**_bet(h, 0.50, "Away wins"), "subject_team": "x"}),
+            ("2026-11-11T22:00:00+00:00", lambda h: _bet(h, 0.42)),
+        ])
+        _picked_game(conn, "g2", "2026-11-11", home_won=False, calls=[
+            ("2026-11-11T22:00:00+00:00", lambda h: _bet(h, 0.60)),
+        ])
+        _picked_game(conn, "g3", "2026-11-11", home_won=True, calls=[
+            ("2026-11-11T22:00:00+00:00", None),   # "do not bet": not a pick
+        ])
+        # g4: picked early, then the last read said do not bet -> not a pick.
+        _picked_game(conn, "g4", "2026-11-11", home_won=False, calls=[
+            ("2026-11-11T20:00:00+00:00", lambda h: _bet(h, 0.30)),
+            ("2026-11-11T22:00:00+00:00", None),
+        ])
+        store.settle_predictions(conn, L)
+        conn.commit()
+        sc = scorecard_conn(conn, L, today="2026-11-20")
+    assert (sc["graded"], sc["won"], sc["lost"]) == (2, 1, 1)
+    assert sc["win_pct"] == 50.0 and sc["grade"] == "D"
+    assert sc["staked"] == pytest.approx(1.02)
+    assert sc["profit"] == pytest.approx(0.58 - 0.60)
+    assert sc["per_100"] == round(-0.02 / 1.02 * 100, 2)
+
+
+def test_scorecard_empty_league(db):
+    with store.connect(db) as conn:
+        sc = scorecard_conn(conn, L, today="2026-11-20")
+    assert sc["graded"] == 0
+    assert sc["grade"] is None and sc["win_pct"] is None and sc["per_100"] is None
+
+
+def test_yesterday_counts_only_yesterdays_picks(db):
+    with store.connect(db) as conn:
+        _picked_game(conn, "a", "2026-11-11", home_won=True,
+                     calls=[("2026-11-11T22:00:00+00:00", lambda h: _bet(h, 0.40))])
+        _picked_game(conn, "b", "2026-11-10", home_won=False,
+                     calls=[("2026-11-10T22:00:00+00:00", lambda h: _bet(h, 0.40))])
+        store.settle_predictions(conn, L)
+        conn.commit()
+        sc = scorecard_conn(conn, L, today="2026-11-12")
+    assert sc["yesterday"] == {"date": "2026-11-11", "won": 1, "lost": 0}
+    assert sc["graded"] == 2

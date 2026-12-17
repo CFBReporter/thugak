@@ -17,6 +17,7 @@ from datetime import date as _date, timedelta
 from types import SimpleNamespace
 from typing import Any, Iterable, Mapping
 
+from .. import store
 from ..analysis.lookback import Actual, _resolved_yes
 from ..analysis.verdict import BET, SMALL
 
@@ -81,3 +82,42 @@ def latest_per_game(rows: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]
         if cur is None or (r["as_of"] or "") > (cur["as_of"] or ""):
             best[r["game_id"]] = r
     return list(best.values())
+
+
+def scorecard_conn(conn: Any, league: str, *, today: str) -> dict[str, Any]:
+    """Season-to-date record of a league's main picks, plus yesterday's."""
+    yesterday = (_date.fromisoformat(today) - timedelta(days=1)).isoformat()
+    won = lost = y_won = y_lost = 0
+    staked = profit = 0.0
+    for r in latest_per_game(store.pick_rows(conn, league)):
+        pick = main_pick(r["the_call"], r["bets"])
+        if pick is None or r["actual_home"] is None or not r["home_team"]:
+            continue
+        outcome = grade_pick(pick, r["home_team"], r["away_team"],
+                             r["actual_home"], r["actual_away"])
+        if outcome is None:
+            continue
+        hit = outcome == "WON"
+        won += hit
+        lost += not hit
+        if (r["slate_date"] or (r["as_of"] or "")[:10]) == yesterday:
+            y_won += hit
+            y_lost += not hit
+        cost = pick.get("all_in_cost")
+        if cost is not None:
+            staked += float(cost)
+            profit += (1.0 - float(cost)) if hit else -float(cost)
+    graded = won + lost
+    win_pct = round(100 * won / graded, 1) if graded else None
+    return {
+        "league": league,
+        "graded": graded,
+        "won": won,
+        "lost": lost,
+        "win_pct": win_pct,
+        "grade": letter(100 * won / graded) if graded else None,
+        "staked": round(staked, 4),
+        "profit": round(profit, 4),
+        "per_100": round(profit / staked * 100, 2) if staked else None,
+        "yesterday": {"date": yesterday, "won": y_won, "lost": y_lost},
+    }

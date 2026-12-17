@@ -1453,6 +1453,22 @@ def games_with_predictions(conn: Any, game_ids: list[str]) -> set[str]:
     return {r["game_id"] for r in rows}
 
 
+def pick_rows(conn: Any, league: str) -> list[Any]:
+    """Settled predictions that carry a call, for the pick scorecard.
+
+    Every read with a call is returned, not only "Bet ..." ones: a game whose
+    last read said not to bet must not count an earlier pick. The `bets` JSON
+    (most of a row's size) is read only where the call names a bet."""
+    return list(conn.execute(
+        """SELECT game_id, as_of, slate_date, the_call,
+                  CASE WHEN the_call LIKE 'Bet %' THEN bets END AS bets,
+                  home_team, away_team, actual_home, actual_away
+             FROM predictions
+            WHERE league=? AND settled_at IS NOT NULL AND the_call IS NOT NULL""",
+        (league,),
+    ))
+
+
 def predictions_for(conn: sqlite3.Connection, game_id: str) -> list[sqlite3.Row]:
     return list(
         conn.execute(
