@@ -204,3 +204,34 @@ def test_rows_predating_the_backfill_are_stamped_once(db):
         assert store.get_game(conn, "g")["slate_date"] == "2026-11-11"
         # and it does not run a second time
         assert store.get_meta(conn, "slate_backfill") == store.SLATE_BACKFILL_VERSION
+
+
+# --------------------------------------------------------------------------
+# slate_date_for: which slate a scoreboard row belongs to
+# --------------------------------------------------------------------------
+
+
+def test_a_game_on_the_requested_date_keeps_it():
+    assert lt.slate_date_for("2026-12-15T22:30Z", "2026-12-15") == "2026-12-15"
+
+
+def test_a_late_night_spillover_stays_on_the_requested_slate():
+    """A 12:30am CT tip-off (Hawaii, late West Coast) is filed by ESPN under
+    the evening before; the clock alone would move it to the next day."""
+    assert lt.slate_date_for("2026-12-16T06:30Z", "2026-12-15") == "2026-12-15"
+
+
+def test_a_game_days_away_gets_its_own_date():
+    """ESPN's college-football scoreboard is week-based: asked for Dec 15 in
+    bowl season it returns every bowl through Dec 21. Stamping them all
+    with the requested date put a week of bowls on one Tuesday."""
+    assert lt.slate_date_for("2026-12-19T20:30Z", "2026-12-15") == "2026-12-19"
+
+
+def test_a_next_day_afternoon_game_is_not_pulled_back():
+    assert lt.slate_date_for("2026-12-16T18:00Z", "2026-12-15") == "2026-12-16"
+
+
+def test_a_missing_start_falls_back_to_the_requested_date():
+    assert lt.slate_date_for(None, "2026-12-15") == "2026-12-15"
+    assert lt.slate_date_for("not a time", "2026-12-15") == "2026-12-15"

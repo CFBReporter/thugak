@@ -48,6 +48,7 @@ from ..localtime import (
     fmt_time,
     local_date,
     now_local,
+    slate_date_for,
     today_local,
     tz_abbrev,
 )
@@ -370,8 +371,14 @@ def store_scoreboard(conn, league: str, date: str, live: Sequence[Any]) -> dict[
     of an NCAAF Saturday on every refresh was ~600 of them.
     """
     out = {"written": 0, "unchanged": 0, "skipped": 0}
-    # One read for the whole date, compared in memory below.
-    existing = {r["game_id"]: r for r in store.games_on_date(conn, league, date)}
+    # One read per slate date the scoreboard touches (normally just `date`;
+    # a bowl-season NCAAF week spans several), compared in memory below.
+    slates = {g.espn_id: slate_date_for(g.start_time, date) for g in live}
+    existing = {
+        r["game_id"]: r
+        for d in sorted({date, *slates.values()})
+        for r in store.games_on_date(conn, league, d)
+    }
     for g in live:
         home = matching.resolve_or_register(conn, league, g.home)
         away = matching.resolve_or_register(conn, league, g.away)
@@ -396,9 +403,9 @@ def store_scoreboard(conn, league: str, date: str, live: Sequence[Any]) -> dict[
             "close_home_ml": line.home_ml if line else None,
             "close_away_ml": line.away_ml if line else None,
             "source": "espn",
-            # ESPN was asked for this date, so this is the slate the game
-            # belongs to regardless of its UTC start.
-            "slate_date": date,
+            # The requested date, unless the game is plainly on another day
+            # (week-based NCAAF scoreboards) -- see slate_date_for.
+            "slate_date": slates[g.espn_id],
         }
         if store.game_unchanged(existing.get(row["game_id"]), row):
             out["unchanged"] += 1
