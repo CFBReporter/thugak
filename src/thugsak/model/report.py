@@ -209,7 +209,7 @@ async def accuracy(league: str, *, db: str = str(DB_PATH)) -> dict[str, Any]:
 
 
 async def scorecard(league: str, *, db: str = str(DB_PATH)) -> dict[str, Any]:
-    """The pick scorecard for one league (see model.scorecard)."""
+    """Today's pick scorecard for one league (see model.scorecard)."""
     from ..localtime import today_local  # noqa: PLC0415
     from .scorecard import scorecard_conn  # noqa: PLC0415
 

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import math
-from datetime import date as _date, timedelta
 from types import SimpleNamespace
 from typing import Any, Iterable, Mapping
 
@@ -123,13 +122,20 @@ def _pred_id(r: Mapping[str, Any]) -> int:
 
 
 def scorecard_conn(conn: Any, league: str, *, today: str) -> dict[str, Any]:
-    """Season-to-date record of a league's main picks, plus yesterday's."""
-    yesterday = (_date.fromisoformat(today) - timedelta(days=1)).isoformat()
-    won = lost = y_won = y_lost = 0
+    """Today's report card for a league's main picks.
+
+    Daily, not season-to-date: only picks on today's (Central) slate count.
+    Each hourly run settles the games that have finished, so the grade fills
+    in through the day; picks whose games are not final yet are `pending`.
+    """
+    won = lost = pending = 0
     staked = profit = 0.0
-    for r in latest_per_game(store.pick_rows(conn, league)):
+    for r in latest_per_game(store.pick_rows(conn, league, today)):
         pick = stored_pick(r["pick"])
-        if pick is None or r["actual_home"] is None or not r["home_team"]:
+        if pick is None:
+            continue
+        if r["actual_home"] is None or not r["home_team"]:
+            pending += 1
             continue
         outcome = grade_pick(pick, r["home_team"], r["away_team"],
                              r["actual_home"], r["actual_away"])
@@ -138,9 +144,6 @@ def scorecard_conn(conn: Any, league: str, *, today: str) -> dict[str, Any]:
         hit = outcome == "WON"
         won += hit
         lost += not hit
-        if (r["slate_date"] or (r["as_of"] or "")[:10]) == yesterday:
-            y_won += hit
-            y_lost += not hit
         cost = pick.get("all_in_cost")
         if cost is not None:
             staked += float(cost)
@@ -151,13 +154,14 @@ def scorecard_conn(conn: Any, league: str, *, today: str) -> dict[str, Any]:
     win_pct = math.floor(1000 * won / graded) / 10 if graded else None
     return {
         "league": league,
+        "date": today,
         "graded": graded,
         "won": won,
         "lost": lost,
+        "pending": pending,
         "win_pct": win_pct,
         "grade": letter(win_pct) if win_pct is not None else None,
         "staked": round(staked, 4),
         "profit": round(profit, 4),
         "per_100": round(profit / staked * 100, 2) if staked else None,
-        "yesterday": {"date": yesterday, "won": y_won, "lost": y_lost},
     }

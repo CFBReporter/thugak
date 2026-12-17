@@ -11,12 +11,14 @@ plus a data bug that was starving the NFL record.
 
 ## Goals
 
-1. **Scorecard per sport on the Model page.** Season-to-date, refreshed by
-   every hourly run as games finish:
-   - picks won / picks graded, as a percentage, with a letter grade:
+1. **Daily report card per sport on the Model page** (owner clarification,
+   2026-12-16: today only, not season-to-date). Covers today's Central slate;
+   each hourly run settles newly finished games, so the grade fills in
+   through the day and resets the next day:
+   - picks won / picks final today, as a percentage, with a letter grade:
      **A ≥ 85%, B 70–84.99%, C 55–69.99%, D 40–54.99%, F < 40%** (owner's scale);
-   - money result: profit per $100 staked at the all-in prices recorded;
-   - yesterday's record (e.g. "2-1").
+   - money result for today: profit per $100 staked at the all-in prices recorded;
+   - how many of today's picks are still to play.
 2. **Pick highlight in the game list.** A game with a model pick gets a green
    outline and a `PICK` badge; once final, `PICK ✓` or `PICK ✗`.
 3. **In-app back arrow keeps the list position.** Returning from a game

@@ -394,12 +394,16 @@ export interface ModelAccuracy {
   replayed: unknown[]
 }
 
-/** How often a league's main picks win: /api/model/scorecard. */
+/** Today's report card for a league's main picks: /api/model/scorecard. */
 export interface Scorecard {
   league: string
+  /** The Central slate date being graded (today). */
+  date: string
   graded: number
   won: number
   lost: number
+  /** Today's picks whose games are not final yet. */
+  pending: number
   /** 0-100, one decimal; null until a pick is graded. */
   win_pct: number | null
   grade: 'A' | 'B' | 'C' | 'D' | 'F' | null
@@ -407,5 +411,4 @@ export interface Scorecard {
   profit: number
   /** Profit per $100 staked at the all-in prices recorded. */
   per_100: number | null
-  yesterday: { date: string; won: number; lost: number }
 }

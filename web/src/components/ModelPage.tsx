@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { api, useAsync } from '../api'
+import { prettyDate } from '../format'
 import type { Accuracy, AccuracyWeek, GradedGame, ModelOverview, ModelRun, Scorecard } from '../types'
 import { Card, Empty, Failed, Skeletons } from './bits'
 
@@ -197,18 +198,20 @@ function money(x: number): string {
   return `${x < 0 ? '\u2212' : '+'}$${Math.abs(x).toFixed(2)}`
 }
 
-/** The owner's question in one card: when the model says bet, does it win? */
+/** Today's report card: how the model's picks did on today's slate. */
 function ScorecardCard({ league, s }: { league: string; s: Scorecard | null }) {
   const tone = (g: string | null) =>
     g === 'A' || g === 'B' ? 'good' : g === 'C' ? 'mid' : g ? 'bad' : ''
-  const yPlayed = s ? s.yesterday.won + s.yesterday.lost : 0
+  const toPlay = (n: number) => `${n} pick${n === 1 ? '' : 's'} still to play`
   return (
-    <Card title={`${league.toUpperCase()} pick scorecard`}>
+    <Card title={`${league.toUpperCase()} pick report card -- ${s ? prettyDate(s.date) : 'today'}`}>
       {!s ? (
         <Skeletons n={1} />
       ) : s.graded === 0 ? (
         <div className="m-line faint">
-          No graded picks yet. A pick is graded once its game is final.
+          {s.pending
+            ? `No graded picks yet today -- ${toPlay(s.pending)}. The grade fills in each hour as games finish.`
+            : 'No model picks on today\u2019s slate.'}
         </div>
       ) : (
         <div className="sc">
@@ -216,23 +219,19 @@ function ScorecardCard({ league, s }: { league: string; s: Scorecard | null }) {
             {s.grade}
           </div>
           <div className="m-stats">
-            <Stat k="Picks won" v={`${s.win_pct}%`} sub={`${s.won} of ${s.graded} graded picks`} />
+            <Stat k="Picks won" v={`${s.win_pct}%`} sub={`${s.won} of ${s.graded} final`} />
             <Stat
               k="Money"
               v={s.per_100 === null ? '--' : money(s.per_100)}
-              sub="per $100 staked, at the prices shown"
+              sub="per $100 staked today"
             />
-            <Stat
-              k="Yesterday"
-              v={yPlayed ? `${s.yesterday.won}-${s.yesterday.lost}` : '--'}
-              sub={yPlayed ? 'won-lost' : 'no picks yesterday'}
-            />
+            <Stat k="Still to play" v={`${s.pending}`} sub="added as they finish" />
           </div>
         </div>
       )}
       <div className="m-line faint">
-        Only the model&apos;s main pick per game counts; games it said not to bet are left out.
-        A 85%+ · B 70% · C 55% · D 40% · F below 40%.
+        Today only, updated every hour. Only the model&apos;s main pick per game counts; games it
+        said not to bet are left out. A 85%+ · B 70% · C 55% · D 40% · F below 40%.
       </div>
     </Card>
   )

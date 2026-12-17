@@ -215,7 +215,7 @@ async def model_accuracy(league: str = Query(...)) -> Any:
 
 @app.get("/api/model/scorecard")
 async def model_scorecard(league: str = Query(...)) -> Any:
-    """How often the model's main pick wins, with a letter grade and money."""
+    """Today's report card: how the model's main picks did, graded A-F."""
     return await _call(report.scorecard, league)
 
 

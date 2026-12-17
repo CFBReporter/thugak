@@ -1486,8 +1486,9 @@ def games_with_predictions(conn: Any, game_ids: list[str]) -> set[str]:
     return {r["game_id"] for r in rows}
 
 
-def pick_rows(conn: Any, league: str) -> list[Any]:
-    """Settled predictions that carry a call, for the pick scorecard.
+def pick_rows(conn: Any, league: str, slate_date: str) -> list[Any]:
+    """One slate's predictions that carry a call, settled or not, for the
+    daily pick scorecard.
 
     Every read with a call is returned, not only "Bet ..." ones: a game whose
     last read said not to bet must not count an earlier pick. Reads the small
@@ -1496,8 +1497,9 @@ def pick_rows(conn: Any, league: str) -> list[Any]:
         """SELECT pred_id, game_id, as_of, slate_date, the_call, pick,
                   home_team, away_team, actual_home, actual_away
              FROM predictions
-            WHERE league=? AND settled_at IS NOT NULL AND the_call IS NOT NULL""",
-        (league,),
+            WHERE league=? AND the_call IS NOT NULL
+              AND COALESCE(slate_date, substr(as_of, 1, 10)) = ?""",
+        (league, slate_date),
     ))
 
 
