@@ -1469,6 +1469,22 @@ def pick_rows(conn: Any, league: str) -> list[Any]:
     ))
 
 
+def latest_calls(conn: Any, game_ids: list[str]) -> list[Any]:
+    """Every stored read with a call for these games (the slate's picks).
+
+    `bets` only where the call names a bet, to keep the slate read small."""
+    if not game_ids:
+        return []
+    marks = ",".join("?" * len(game_ids))
+    return list(conn.execute(
+        f"""SELECT game_id, as_of, the_call,
+                   CASE WHEN the_call LIKE 'Bet %' THEN bets END AS bets
+              FROM predictions
+             WHERE the_call IS NOT NULL AND game_id IN ({marks})""",
+        list(game_ids),
+    ))
+
+
 def predictions_for(conn: sqlite3.Connection, game_id: str) -> list[sqlite3.Row]:
     return list(
         conn.execute(

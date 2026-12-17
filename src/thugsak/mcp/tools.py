@@ -477,6 +477,27 @@ async def list_games(
             by_id = priced.get("prices") or {}
             from ..analysis import line_moves as moves_mod  # noqa: PLC0415
 
+            from ..model import scorecard as sc_mod  # noqa: PLC0415
+
+            picks = {
+                c["game_id"]: sc_mod.main_pick(c["the_call"], c["bets"])
+                for c in sc_mod.latest_per_game(
+                    store.latest_calls(conn, [r["game_id"] for r in rows])
+                )
+            }
+
+            def pick_for(r: Any) -> dict[str, Any] | None:
+                p = picks.get(r["game_id"])
+                if not p:
+                    return None
+                outcome = None
+                if r["completed"] and r["home_score"] is not None:
+                    outcome = sc_mod.grade_pick(
+                        p, r["home_team"], r["away_team"],
+                        r["home_score"], r["away_score"],
+                    )
+                return {"bet": p["bet"], "outcome": outcome}
+
             hist: dict[str, list[Any]] = {}
             for h in store.line_history(conn, [r["game_id"] for r in rows]):
                 hist.setdefault(h["game_id"], []).append(h)
@@ -509,6 +530,9 @@ async def list_games(
                             store.team_label(conn, r["home_team"], short=True),
                             store.team_label(conn, r["away_team"], short=True),
                         )) if r["game_id"] in hist else 0,
+                        # The model's main pick, if any, and once final
+                        # whether it won (the list's green highlight).
+                        "pick": pick_for(r),
                         **(by_id.get(r["game_id"]) or _no_prices()),
                     }
                 )

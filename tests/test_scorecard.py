@@ -161,3 +161,33 @@ def test_yesterday_counts_only_yesterdays_picks(db):
         sc = scorecard_conn(conn, L, today="2026-11-12")
     assert sc["yesterday"] == {"date": "2026-11-11", "won": 1, "lost": 0}
     assert sc["graded"] == 2
+
+
+# --------------------------------------------------------------------------
+# the game list marks the pick
+# --------------------------------------------------------------------------
+
+import asyncio  # noqa: E402
+
+from thugsak.mcp import tools  # noqa: E402
+
+
+def test_list_games_marks_the_pick(db):
+    day = "2026-11-11"
+    with store.connect(db) as conn:
+        _picked_game(conn, "p", day, home_won=True,
+                     calls=[(f"{day}T22:00:00+00:00", lambda h: _bet(h, 0.40, "Pwins"))])
+        _picked_game(conn, "n", day, home_won=True,
+                     calls=[(f"{day}T22:00:00+00:00", None)])
+        # Not settled yet: the pick shows, with no outcome.
+        conn.execute("UPDATE games SET completed=0, home_score=NULL, away_score=NULL WHERE game_id='p'")
+        conn.commit()
+    rows = {g["game_id"]: g for g in asyncio.run(tools.list_games(L, day, prices="none", db=str(db)))["games"]}
+    assert rows["p"]["pick"] == {"bet": "Pwins", "outcome": None}
+    assert rows["n"]["pick"] is None
+
+    with store.connect(db) as conn:
+        conn.execute("UPDATE games SET completed=1, home_score=110, away_score=100 WHERE game_id='p'")
+        conn.commit()
+    rows = {g["game_id"]: g for g in asyncio.run(tools.list_games(L, day, prices="none", db=str(db)))["games"]}
+    assert rows["p"]["pick"] == {"bet": "Pwins", "outcome": "WON"}

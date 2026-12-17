@@ -34,6 +34,9 @@ export interface GameRow {
   has_ladders: boolean
   /** How many sportsbook lines moved significantly since first seen. */
   line_moves?: number
+  /** The model's main pick on this game, if it has one; once the game is
+   * final, whether it won. */
+  pick?: { bet: string; outcome: 'WON' | 'LOST' | null } | null
 }
 
 export interface GamesResponse {
@@ -389,4 +392,20 @@ export interface ModelAccuracy {
   league: string
   live: AccuracyWeek[]
   replayed: unknown[]
+}
+
+/** How often a league's main picks win: /api/model/scorecard. */
+export interface Scorecard {
+  league: string
+  graded: number
+  won: number
+  lost: number
+  /** 0-100, one decimal; null until a pick is graded. */
+  win_pct: number | null
+  grade: 'A' | 'B' | 'C' | 'D' | 'F' | null
+  staked: number
+  profit: number
+  /** Profit per $100 staked at the all-in prices recorded. */
+  per_100: number | null
+  yesterday: { date: string; won: number; lost: number }
 }

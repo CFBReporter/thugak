@@ -19,7 +19,7 @@ function Row({ game, onPick }: { game: GameRow; onPick: (g: GameRow) => void }) 
   const hm = homeScore ? Number(homeScore) : null
 
   return (
-    <button className="game" onClick={() => onPick(game)}>
+    <button className={`game${game.pick ? ' picked' : ''}`} onClick={() => onPick(game)}>
       <div className="game-teams">
         <div className="team-line">
           {game.completed && aw !== null ? (
@@ -65,6 +65,14 @@ function Row({ game, onPick }: { game: GameRow; onPick: (g: GameRow) => void }) 
           </div>
         </div>
 
+        {game.pick ? (
+          <span
+            className={`badge ${game.pick.outcome === 'WON' ? 'hit' : game.pick.outcome === 'LOST' ? 'miss' : 'bet'}`}
+            title={`Model pick: ${game.pick.bet}`}
+          >
+            PICK{game.pick.outcome === 'WON' ? ' \u2713' : game.pick.outcome === 'LOST' ? ' \u2717' : ''}
+          </span>
+        ) : null}
         {game.line_moves ? (
           <span className="badge small" title="A sportsbook line moved significantly since first seen">
             line moved
