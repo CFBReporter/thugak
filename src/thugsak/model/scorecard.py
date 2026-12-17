@@ -1,13 +1,14 @@
-"""The pick scorecard: how often the model's recommended pick wins.
+"""The pick report card: how the model's recommended bets did today.
 
-A "pick" is only a game's main pick -- the one bet `the_call` names -- from
-the last stored read before kickoff. Games the model said not to bet are not
-picks, so they never count for or against it. One pick per game, which is
-also what the game list highlights.
+A game's picks are the bets `the_call` recommends -- the main pick and any
+"Also playable" -- from the last stored read before kickoff. Games the model
+said not to bet have none, and longshots against the prediction are never
+in the call. Every pick counts on its own (owner's rule): a game with two
+picks that split adds one win and one loss.
 
 Grading reuses the rule that settles every bet (`lookback._resolved_yes`), so
-the scorecard, the game view and the record can never disagree about whether
-a bet won.
+the report card, the game view and the record can never disagree about
+whether a bet won.
 """
 
 from __future__ import annotations
@@ -32,48 +33,78 @@ def letter(win_pct: float) -> str:
     return "F"
 
 
-def main_pick(the_call: str | None, bets_json: str | list | None) -> dict[str, Any] | None:
-    """The stored bet `the_call` names, if it is a bet the model recommends."""
+def recommended_picks(the_call: str | None, bets_json: str | list | None) -> list[dict[str, Any]]:
+    """The stored bets `the_call` recommends, main pick first.
+
+    `verdict.the_call` writes "Bet {main} at ..." and, when more clear their
+    bar, "Also playable: {bet} at ..., {bet} at ...". Each name is matched
+    with its trailing " at " so one bet's name cannot match inside another's.
+    Only actionable bets count, so a call naming a pass yields nothing."""
     if not the_call or not the_call.startswith("Bet "):
-        return None
+        return []
     try:
         bets = json.loads(bets_json) if isinstance(bets_json, str) else bets_json
     except ValueError:
-        return None
+        return []
     if not isinstance(bets, list):
-        return None
-    for b in bets:
-        if (
-            isinstance(b, dict)
-            and b.get("bet")
-            and b.get("recommendation") in (BET, SMALL)
-            and the_call.startswith(f"Bet {b['bet']} at ")
-        ):
-            return b
-    return None
+        return []
+    usable = [
+        b for b in bets
+        if isinstance(b, dict) and b.get("bet") and b.get("recommendation") in (BET, SMALL)
+    ]
+    main = next((b for b in usable if the_call.startswith(f"Bet {b['bet']} at ")), None)
+    if main is None:
+        return []
+    out = [main]
+    _, sep, rest = the_call.partition("Also playable: ")
+    if sep:
+        found = []
+        for b in usable:
+            if b is main:
+                continue
+            for lead in ("", ", "):
+                i = rest.find(f"{lead}{b['bet']} at ")
+                if i == 0 or (lead and i > 0):
+                    found.append((i, b))
+                    break
+        out += [b for _, b in sorted(found, key=lambda t: t[0])]
+    return out
 
 
-# What the scorecard needs from a pick; everything else stays in `bets`.
+# What the report card needs from a pick; everything else stays in `bets`.
 PICK_FIELDS = ("bet", "kind", "side", "threshold", "subject_team", "all_in_cost")
 
 
-def pick_json(the_call: str | None, bets_json: str | list | None) -> str | None:
-    """The main pick, trimmed to PICK_FIELDS, as compact JSON (or None)."""
-    p = main_pick(the_call, bets_json)
-    if p is None:
+def picks_json(the_call: str | None, bets_json: str | list | None) -> str | None:
+    """The recommended picks, trimmed to PICK_FIELDS, as compact JSON (or
+    None when there are none)."""
+    picks = recommended_picks(the_call, bets_json)
+    if not picks:
         return None
-    return json.dumps({k: p.get(k) for k in PICK_FIELDS}, separators=(",", ":"))
+    return json.dumps([{k: p.get(k) for k in PICK_FIELDS} for p in picks], separators=(",", ":"))
 
 
-def stored_pick(pick_col: str | None) -> dict[str, Any] | None:
-    """Parse the `pick` column; None when empty or unreadable."""
+def stored_picks(pick_col: str | None) -> list[dict[str, Any]]:
+    """Parse the `pick` column; [] when empty or unreadable."""
     if not pick_col:
-        return None
+        return []
     try:
-        p = json.loads(pick_col)
+        picks = json.loads(pick_col)
     except ValueError:
+        return []
+    if not isinstance(picks, list):
+        return []
+    return [p for p in picks if isinstance(p, dict) and p.get("bet")]
+
+
+def game_outcome(won: int, lost: int, pending: int) -> str | None:
+    """WON (all hit), LOST (all missed), PARTIAL (a split), or None while
+    any pick is still to play or none could be graded."""
+    if pending or not (won or lost):
         return None
-    return p if isinstance(p, dict) and p.get("bet") else None
+    if won and lost:
+        return "PARTIAL"
+    return "WON" if won else "LOST"
 
 
 def grade_pick(
@@ -122,7 +153,7 @@ def _pred_id(r: Mapping[str, Any]) -> int:
 
 
 def scorecard_conn(conn: Any, league: str, *, today: str) -> dict[str, Any]:
-    """Today's report card for a league's main picks.
+    """Today's report card for a league's recommended bets: won / graded.
 
     Daily, not season-to-date: only picks on today's (Central) slate count.
     Each hourly run settles the games that have finished, so the grade fills
@@ -131,23 +162,22 @@ def scorecard_conn(conn: Any, league: str, *, today: str) -> dict[str, Any]:
     won = lost = pending = 0
     staked = profit = 0.0
     for r in latest_per_game(store.pick_rows(conn, league, today)):
-        pick = stored_pick(r["pick"])
-        if pick is None:
-            continue
+        picks = stored_picks(r["pick"])
         if r["actual_home"] is None or not r["home_team"]:
-            pending += 1
+            pending += len(picks)
             continue
-        outcome = grade_pick(pick, r["home_team"], r["away_team"],
-                             r["actual_home"], r["actual_away"])
-        if outcome is None:
-            continue
-        hit = outcome == "WON"
-        won += hit
-        lost += not hit
-        cost = pick.get("all_in_cost")
-        if cost is not None:
-            staked += float(cost)
-            profit += (1.0 - float(cost)) if hit else -float(cost)
+        for pick in picks:
+            outcome = grade_pick(pick, r["home_team"], r["away_team"],
+                                 r["actual_home"], r["actual_away"])
+            if outcome is None:
+                continue
+            hit = outcome == "WON"
+            won += hit
+            lost += not hit
+            cost = pick.get("all_in_cost")
+            if cost is not None:
+                staked += float(cost)
+                profit += (1.0 - float(cost)) if hit else -float(cost)
     graded = won + lost
     # Truncated, not rounded, and graded from the same number, so the card
     # can never show "85.0%" beside a B.

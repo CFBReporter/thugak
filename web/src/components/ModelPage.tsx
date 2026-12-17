@@ -202,7 +202,7 @@ function money(x: number): string {
 function ScorecardCard({ league, s }: { league: string; s: Scorecard | null }) {
   const tone = (g: string | null) =>
     g === 'A' || g === 'B' ? 'good' : g === 'C' ? 'mid' : g ? 'bad' : ''
-  const toPlay = (n: number) => `${n} pick${n === 1 ? '' : 's'} still to play`
+  const toPlay = (n: number) => `${n} bet${n === 1 ? '' : 's'} still to play`
   return (
     <Card title={`${league.toUpperCase()} pick report card -- ${s ? prettyDate(s.date) : 'today'}`}>
       {!s ? (
@@ -210,8 +210,8 @@ function ScorecardCard({ league, s }: { league: string; s: Scorecard | null }) {
       ) : s.graded === 0 ? (
         <div className="m-line faint">
           {s.pending
-            ? `No graded picks yet today -- ${toPlay(s.pending)}. The grade fills in each hour as games finish.`
-            : 'No model picks on today\u2019s slate.'}
+            ? `No graded bets yet today -- ${toPlay(s.pending)}. The grade fills in each hour as games finish.`
+            : 'No recommended bets on today\u2019s slate.'}
         </div>
       ) : (
         <div className="sc">
@@ -219,7 +219,7 @@ function ScorecardCard({ league, s }: { league: string; s: Scorecard | null }) {
             {s.grade}
           </div>
           <div className="m-stats">
-            <Stat k="Picks won" v={`${s.win_pct}%`} sub={`${s.won} of ${s.graded} final`} />
+            <Stat k="Bets won" v={`${s.win_pct}%`} sub={`${s.won} of ${s.graded} final`} />
             <Stat
               k="Money"
               v={s.per_100 === null ? '--' : money(s.per_100)}
@@ -230,8 +230,9 @@ function ScorecardCard({ league, s }: { league: string; s: Scorecard | null }) {
         </div>
       )}
       <div className="m-line faint">
-        Today only, updated every hour. Only the model&apos;s main pick per game counts; games it
-        said not to bet are left out. A 85%+ · B 70% · C 55% · D 40% · F below 40%.
+        Today only, updated every hour. Every bet the model recommends counts on its own, so a
+        game with two picks that split adds one win and one loss. Games it said not to bet are
+        left out. A 85%+ · B 70% · C 55% · D 40% · F below 40%.
       </div>
     </Card>
   )

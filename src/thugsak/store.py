@@ -352,7 +352,7 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("predictions", "bets", "TEXT"),
     ("predictions", "the_call", "TEXT"),
     ("predictions", "kalshi_money_usd", "REAL"),
-    # The main pick only (see migrations 0005).
+    # The recommended picks only (see migrations 0005).
     ("predictions", "pick", "TEXT"),
     # Efficiency model (model/efficiency.py); see migrations 0003.
     ("games", "possessions", "REAL"),
@@ -427,7 +427,7 @@ def _migrate(conn: sqlite3.Connection) -> list[str]:
 
 
 # Bumped when a backfill needs to run again.
-PICK_BACKFILL_VERSION = 1
+PICK_BACKFILL_VERSION = 2   # 2: a list of every recommended bet
 
 
 def _backfill_picks(conn: Any) -> list[str]:
@@ -436,13 +436,14 @@ def _backfill_picks(conn: Any) -> list[str]:
     there to stop doing."""
     if get_meta(conn, "pick_backfill") == PICK_BACKFILL_VERSION:
         return []
-    from .model.scorecard import pick_json  # noqa: PLC0415
+    from .model.scorecard import picks_json  # noqa: PLC0415
 
+    # Every picked row, not only empty ones: a version bump re-derives them.
     rows = conn.execute(
         "SELECT pred_id, the_call, bets FROM predictions "
-        "WHERE pick IS NULL AND the_call LIKE 'Bet %'"
+        "WHERE the_call LIKE 'Bet %'"
     ).fetchall()
-    updates = [(pick_json(r["the_call"], r["bets"]), r["pred_id"]) for r in rows]
+    updates = [(picks_json(r["the_call"], r["bets"]), r["pred_id"]) for r in rows]
     updates = [u for u in updates if u[0] is not None]
     conn.executemany("UPDATE predictions SET pick=? WHERE pred_id=?", updates)
     put_meta(conn, "pick_backfill", PICK_BACKFILL_VERSION)
@@ -1392,7 +1393,7 @@ def record_bets(
     serves a settled market's candles today, that is their retention policy
     rather than a guarantee. A price nobody kept is a bet nobody can grade.
     """
-    from .model.scorecard import pick_json  # noqa: PLC0415
+    from .model.scorecard import picks_json  # noqa: PLC0415
 
     # The pick follows the call: a new call sets (or clears) it, no call
     # leaves both as they were.
@@ -1405,7 +1406,7 @@ def record_bets(
            WHERE game_id=? AND as_of=? AND COALESCE(model_version,'')=?""",
         (
             json.dumps(bets), the_call,
-            has_call, pick_json(the_call, bets) if has_call else None,
+            has_call, picks_json(the_call, bets) if has_call else None,
             money_usd, game_id, as_of, model_version,
         ),
     )

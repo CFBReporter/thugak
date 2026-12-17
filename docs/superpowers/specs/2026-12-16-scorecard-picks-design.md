@@ -19,8 +19,12 @@ plus a data bug that was starving the NFL record.
      **A ≥ 85%, B 70–84.99%, C 55–69.99%, D 40–54.99%, F < 40%** (owner's scale);
    - money result for today: profit per $100 staked at the all-in prices recorded;
    - how many of today's picks are still to play.
+   Owner rule (2026-12-16): **every recommended bet counts on its own** --
+   grade = bets won / bets graded; a game whose two picks split adds one win
+   and one loss.
 2. **Pick highlight in the game list.** A game with a model pick gets a green
-   outline and a `PICK` badge; once final, `PICK ✓` or `PICK ✗`.
+   outline and a `PICK` badge (`PICK ×2` for two picks); once final, `PICK ✓`
+   (all hit), `PICK ✗` (all missed) or `PARTIAL 1/2` (a split).
 3. **In-app back arrow keeps the list position.** Returning from a game
    restores the list's scroll so the game just viewed is where it was. (The
    browser back button is out of scope; the owner does not use it.)
@@ -37,10 +41,10 @@ plus a data bug that was starving the NFL record.
 
 ## Decisions
 
-- **What counts as a pick:** only the game's main pick -- `best_bet(bets,
-  pred)`, i.e. the bet `the_call` names -- from the latest stored prediction
-  before kickoff. "Do not bet" games and longshots are excluded. One pick per
-  game, so the highlight and the scorecard count the same thing.
+- **What counts as a pick:** every bet `the_call` recommends -- the main pick
+  and each "Also playable" -- from the latest stored read before kickoff.
+  "Do not bet" games and longshots are excluded. (Revised by the owner from
+  "main pick only".)
 - **Grading** uses the existing `lookback.grade_bet` against the stored final
   score; a push/unresolvable bet is excluded from both numerator and
   denominator.

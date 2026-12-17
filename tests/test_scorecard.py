@@ -10,7 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from thugsak.model.scorecard import grade_pick, latest_per_game, letter, main_pick  # noqa: E402
+from thugsak.model.scorecard import grade_pick, latest_per_game, letter, recommended_picks  # noqa: E402
 
 BETS = [
     {"slot": "moneyline_home", "recommendation": "BET", "bet": "Memphis wins",
@@ -22,25 +22,38 @@ BETS = [
 ]
 
 
-def test_main_pick_is_the_bet_the_call_names():
+def names(picks):
+    return [p["bet"] for p in picks]
+
+
+def test_the_main_pick_is_the_bet_the_call_names():
     call = "Bet Memphis wins at 0.41 (0.420 all-in) -- full stake."
-    assert main_pick(call, json.dumps(BETS))["slot"] == "moneyline_home"
-    assert main_pick(call, BETS)["slot"] == "moneyline_home"
+    assert names(recommended_picks(call, json.dumps(BETS))) == ["Memphis wins"]
+    assert names(recommended_picks(call, BETS)) == ["Memphis wins"]
+
+
+def test_also_playable_bets_are_picks_too_main_first():
+    bets = BETS + [{"slot": "spread_home", "recommendation": "SMALL", "bet": "Memphis by over 3.5",
+                    "all_in_cost": 0.38, "kind": "spread", "side": "yes", "threshold": 3.5,
+                    "subject_team": "nba:MEM"}]
+    call = ("Bet Memphis wins at 0.41 (0.420 all-in) -- full stake. Edge +6.0% after fees "
+            "against a bar of 3%. Also playable: Memphis by over 3.5 at 0.37 (small stake).")
+    assert names(recommended_picks(call, bets)) == ["Memphis wins", "Memphis by over 3.5"]
 
 
 def test_no_bet_call_has_no_pick():
-    assert main_pick("Do not bet this game. None of the five clears its bar.", json.dumps(BETS)) is None
-    assert main_pick(None, json.dumps(BETS)) is None
+    assert recommended_picks("Do not bet this game. None of the five clears its bar.", json.dumps(BETS)) == []
+    assert recommended_picks(None, json.dumps(BETS)) == []
 
 
 def test_call_naming_a_missing_bet_has_no_pick():
-    assert main_pick("Bet Denver wins at 0.55 (...)", json.dumps(BETS)) is None
-    assert main_pick("Bet Memphis wins at 0.41", "not json") is None
-    assert main_pick("Bet Memphis wins at 0.41", None) is None
+    assert recommended_picks("Bet Denver wins at 0.55 (...)", json.dumps(BETS)) == []
+    assert recommended_picks("Bet Memphis wins at 0.41", "not json") == []
+    assert recommended_picks("Bet Memphis wins at 0.41", None) == []
 
 
 def test_a_pass_named_by_the_call_is_not_a_pick():
-    assert main_pick("Bet Over 227.5 at 0.50", json.dumps(BETS)) is None
+    assert recommended_picks("Bet Over 227.5 at 0.50", json.dumps(BETS)) == []
 
 
 def test_grade_pick_moneyline():
@@ -143,6 +156,39 @@ def test_scorecard_counts_one_pick_per_game_and_money(db):
     assert sc["per_100"] == round(-0.02 / 1.02 * 100, 2)
 
 
+def _two_pick_game(conn, gid, day, *, home_won):
+    """Two recommended bets: home wins (0.40) and away wins (0.30) -- they
+    can never both hit, so a final always splits them 1-1."""
+    home, away = f"nba:{gid}H", f"nba:{gid}A"
+    _picked_game(conn, gid, day, home_won=home_won, calls=[])
+    as_of = f"{day}T22:00:00+00:00"
+    store.save_prediction(conn, {
+        "game_id": gid, "league": L, "as_of": as_of, "model_version": "v1",
+        "pred_home_points": 105, "pred_away_points": 100, "pred_spread": 5,
+        "pred_total": 205, "matchup": f"{gid}A @ {gid}H", "slate_date": day,
+        "home_team": home, "away_team": away,
+    })
+    bets = [_bet(home, 0.40, "Home wins"),
+            {**_bet(home, 0.30, "Away wins"), "slot": "moneyline_away", "subject_team": away}]
+    store.record_bets(conn, gid, as_of, bets=bets,
+                      the_call="Bet Home wins at 0.39 (0.400 all-in) -- full stake. "
+                               "Also playable: Away wins at 0.29 (small stake).")
+
+
+def test_every_recommended_bet_counts_not_one_per_game(db):
+    with store.connect(db) as conn:
+        _two_pick_game(conn, "m", "2026-11-11", home_won=True)     # 1 won, 1 lost
+        _picked_game(conn, "s", "2026-11-11", home_won=True,         # 1 won
+                     calls=[("2026-11-11T22:00:00+00:00", lambda h: _bet(h, 0.50))])
+        store.settle_predictions(conn, L)
+        conn.commit()
+        sc = scorecard_conn(conn, L, today="2026-11-11")
+    assert (sc["graded"], sc["won"], sc["lost"]) == (3, 2, 1)
+    assert sc["win_pct"] == 66.6 and sc["grade"] == "C"
+    assert sc["staked"] == pytest.approx(1.20)
+    assert sc["profit"] == pytest.approx(0.60 - 0.30 + 0.50)
+
+
 def test_scorecard_empty_league(db):
     with store.connect(db) as conn:
         sc = scorecard_conn(conn, L, today="2026-11-11")
@@ -198,14 +244,22 @@ def test_list_games_marks_the_pick(db):
         conn.execute("UPDATE games SET completed=0, home_score=NULL, away_score=NULL WHERE game_id='p'")
         conn.commit()
     rows = {g["game_id"]: g for g in asyncio.run(tools.list_games(L, day, prices="none", db=str(db)))["games"]}
-    assert rows["p"]["pick"] == {"bet": "Pwins", "outcome": None}
+    assert rows["p"]["pick"] == {"bets": ["Pwins"], "won": 0, "lost": 0, "outcome": None}
     assert rows["n"]["pick"] is None
 
     with store.connect(db) as conn:
         conn.execute("UPDATE games SET completed=1, home_score=110, away_score=100 WHERE game_id='p'")
         conn.commit()
     rows = {g["game_id"]: g for g in asyncio.run(tools.list_games(L, day, prices="none", db=str(db)))["games"]}
-    assert rows["p"]["pick"] == {"bet": "Pwins", "outcome": "WON"}
+    assert rows["p"]["pick"] == {"bets": ["Pwins"], "won": 1, "lost": 0, "outcome": "WON"}
+
+
+def test_list_games_tags_a_split_as_partial(db):
+    with store.connect(db) as conn:
+        _two_pick_game(conn, "m", "2026-11-11", home_won=False)
+        conn.commit()
+    rows = {g["game_id"]: g for g in asyncio.run(tools.list_games(L, "2026-11-11", prices="none", db=str(db)))["games"]}
+    assert rows["m"]["pick"] == {"bets": ["Home wins", "Away wins"], "won": 1, "lost": 1, "outcome": "PARTIAL"}
 
 
 # --------------------------------------------------------------------------
@@ -251,7 +305,7 @@ def test_record_bets_stores_only_the_pick_for_the_scorecard(db):
         _picked_game(conn, "s", "2026-11-11", home_won=True,
                      calls=[("2026-11-11T22:00:00+00:00", lambda h: _bet(h, 0.40))])
         row = conn.execute("SELECT pick FROM predictions WHERE game_id='s'").fetchone()
-        assert json.loads(row["pick"])["bet"] == "Home wins"
+        assert [p["bet"] for p in json.loads(row["pick"])] == ["Home wins"]
         store.settle_predictions(conn, L)
         # The scorecard read carries the small pick, never the bets JSON.
         assert "bets" not in store.pick_rows(conn, L, "2026-11-11")[0].keys()
@@ -270,7 +324,7 @@ def test_init_backfills_the_pick_on_old_rows(db):
         conn.commit()
     store.init_db(db)
     with store.connect(db) as conn:
-        assert json.loads(conn.execute("SELECT pick FROM predictions").fetchone()["pick"])["bet"] == "Home wins"
+        assert json.loads(conn.execute("SELECT pick FROM predictions").fetchone()["pick"])[0]["bet"] == "Home wins"
 
 
 def test_no_recording_once_a_game_has_started():

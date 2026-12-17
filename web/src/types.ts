@@ -34,9 +34,14 @@ export interface GameRow {
   has_ladders: boolean
   /** How many sportsbook lines moved significantly since first seen. */
   line_moves?: number
-  /** The model's main pick on this game, if it has one; once the game is
-   * final, whether it won. */
-  pick?: { bet: string; outcome: 'WON' | 'LOST' | null } | null
+  /** The model's recommended bets on this game, if any. Once final:
+   * WON (all hit), LOST (all missed) or PARTIAL (a split). */
+  pick?: {
+    bets: string[]
+    won: number
+    lost: number
+    outcome: 'WON' | 'LOST' | 'PARTIAL' | null
+  } | null
 }
 
 export interface GamesResponse {
@@ -394,7 +399,7 @@ export interface ModelAccuracy {
   replayed: unknown[]
 }
 
-/** Today's report card for a league's main picks: /api/model/scorecard. */
+/** Today's report card for a league's recommended bets: /api/model/scorecard. */
 export interface Scorecard {
   league: string
   /** The Central slate date being graded (today). */

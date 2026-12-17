@@ -480,23 +480,32 @@ async def list_games(
             from ..model import scorecard as sc_mod  # noqa: PLC0415
 
             picks = {
-                c["game_id"]: sc_mod.stored_pick(c["pick"])
+                c["game_id"]: sc_mod.stored_picks(c["pick"])
                 for c in sc_mod.latest_per_game(
                     store.latest_calls(conn, [r["game_id"] for r in rows])
                 )
             }
 
             def pick_for(r: Any) -> dict[str, Any] | None:
-                p = picks.get(r["game_id"])
-                if not p:
+                ps = picks.get(r["game_id"])
+                if not ps:
                     return None
-                outcome = None
-                if r["completed"] and r["home_score"] is not None:
-                    outcome = sc_mod.grade_pick(
+                won = lost = pending = 0
+                for p in ps:
+                    if not (r["completed"] and r["home_score"] is not None):
+                        pending += 1
+                        continue
+                    o = sc_mod.grade_pick(
                         p, r["home_team"], r["away_team"],
                         r["home_score"], r["away_score"],
                     )
-                return {"bet": p["bet"], "outcome": outcome}
+                    won += o == "WON"
+                    lost += o == "LOST"
+                return {
+                    "bets": [p["bet"] for p in ps],
+                    "won": won, "lost": lost,
+                    "outcome": sc_mod.game_outcome(won, lost, pending),
+                }
 
             hist: dict[str, list[Any]] = {}
             for h in store.line_history(conn, [r["game_id"] for r in rows]):
@@ -530,8 +539,8 @@ async def list_games(
                             store.team_label(conn, r["home_team"], short=True),
                             store.team_label(conn, r["away_team"], short=True),
                         )) if r["game_id"] in hist else 0,
-                        # The model's main pick, if any, and once final
-                        # whether it won (the list's green highlight).
+                        # The model's recommended bets, if any, and once
+                        # final how many won (the list's green highlight).
                         "pick": pick_for(r),
                         **(by_id.get(r["game_id"]) or _no_prices()),
                     }
