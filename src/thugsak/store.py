@@ -1439,6 +1439,20 @@ def settled_predictions(
     return list(rows)
 
 
+def games_with_predictions(conn: Any, game_ids: list[str]) -> set[str]:
+    """Which of these games already have at least one stored prediction.
+
+    Reads only game_id, so it costs almost nothing in egress."""
+    if not game_ids:
+        return set()
+    marks = ",".join("?" * len(game_ids))
+    rows = conn.execute(
+        f"SELECT DISTINCT game_id FROM predictions WHERE game_id IN ({marks})",
+        list(game_ids),
+    ).fetchall()
+    return {r["game_id"] for r in rows}
+
+
 def predictions_for(conn: sqlite3.Connection, game_id: str) -> list[sqlite3.Row]:
     return list(
         conn.execute(

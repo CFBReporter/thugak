@@ -13,7 +13,8 @@ Per league, each run:
   2. injury snapshot (the dataset that cannot be reconstructed later)
   3. box scores for finished games in the slate scope not yet stored
   4. Kalshi prices -> the saved slate snapshot pages open on
-  5. the prediction record for games starting within RECORD_WINDOW_HOURS
+  5. the prediction record for games starting within RECORD_WINDOW_HOURS,
+     and any unrecorded game within FIRST_RECORD_HOURS
   6. sportsbook lines for today's and tomorrow's upcoming games: fetched
      once when missing, and refreshed (overwriting) inside the record window
      so the stored line is close to the closing line
@@ -37,6 +38,10 @@ from . import gate, ingest_tools
 # every hour from this long before kickoff, so the record holds the last
 # read before the game -- what someone opening the page would have seen.
 RECORD_WINDOW_HOURS = 3
+# GitHub drops most scheduled runs, so a 3 h window alone left whole NFL
+# Sundays unrecorded. A game with no prediction at all is recorded on any run
+# within a day of kickoff; the 3 h window then keeps it current.
+FIRST_RECORD_HOURS = 24
 DAILY_EVERY_SECONDS = 20 * 3600
 JOB_NAME = "jobs"
 
@@ -223,15 +228,20 @@ async def save_lines(league: str, dates: list[str], *, db: str) -> dict[str, Any
 
 
 def games_to_record(conn, league: str, date: str, *, now: datetime | None = None) -> list[str]:
-    """Upcoming games on the slate kicking off within the record window."""
+    """Upcoming games to record now: any kicking off within the refresh
+    window, plus any within FIRST_RECORD_HOURS with no prediction yet."""
     now = now or datetime.now(timezone.utc)
-    horizon = now + timedelta(hours=RECORD_WINDOW_HOURS)
-    out = []
+    refresh = now + timedelta(hours=RECORD_WINDOW_HOURS)
+    first = now + timedelta(hours=FIRST_RECORD_HOURS)
+    upcoming = []
     for r in store.games_on_date(conn, league, date):
         start = _parse(r["start_time"])
-        if not r["completed"] and start is not None and now <= start <= horizon:
-            out.append(r["game_id"])
-    return out
+        if not r["completed"] and start is not None and now <= start <= first:
+            upcoming.append((r["game_id"], start))
+    have = store.games_with_predictions(
+        conn, [gid for gid, s in upcoming if s > refresh]
+    )
+    return [gid for gid, s in upcoming if s <= refresh or gid not in have]
 
 
 async def _league(league: str, date: str, *, daily: bool, db: str) -> dict[str, Any]:
@@ -297,8 +307,11 @@ async def _league(league: str, date: str, *, daily: bool, db: str) -> dict[str, 
         out["lines"] = await save_lines(league, [date, tomorrow], db=db)
 
     with step("record"):
+        nxt_day = (datetime.strptime(date, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
         with store.connect(db, readonly=True) as conn:
-            todo = games_to_record(conn, league, date)
+            todo = list(dict.fromkeys(
+                games_to_record(conn, league, date) + games_to_record(conn, league, nxt_day)
+            ))
         recorded, failed = 0, []
         for gid in todo:
             try:
