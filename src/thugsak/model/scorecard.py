@@ -13,6 +13,7 @@ a bet won.
 from __future__ import annotations
 
 import json
+import math
 from datetime import date as _date, timedelta
 from types import SimpleNamespace
 from typing import Any, Iterable, Mapping
@@ -53,6 +54,29 @@ def main_pick(the_call: str | None, bets_json: str | list | None) -> dict[str, A
     return None
 
 
+# What the scorecard needs from a pick; everything else stays in `bets`.
+PICK_FIELDS = ("bet", "kind", "side", "threshold", "subject_team", "all_in_cost")
+
+
+def pick_json(the_call: str | None, bets_json: str | list | None) -> str | None:
+    """The main pick, trimmed to PICK_FIELDS, as compact JSON (or None)."""
+    p = main_pick(the_call, bets_json)
+    if p is None:
+        return None
+    return json.dumps({k: p.get(k) for k in PICK_FIELDS}, separators=(",", ":"))
+
+
+def stored_pick(pick_col: str | None) -> dict[str, Any] | None:
+    """Parse the `pick` column; None when empty or unreadable."""
+    if not pick_col:
+        return None
+    try:
+        p = json.loads(pick_col)
+    except ValueError:
+        return None
+    return p if isinstance(p, dict) and p.get("bet") else None
+
+
 def grade_pick(
     pick: Mapping[str, Any], home_team: str, away_team: str,
     home_score: int, away_score: int,
@@ -73,15 +97,29 @@ def grade_pick(
 
 
 def latest_per_game(rows: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
-    """Each game's last stored read that has a call, in first-seen order."""
+    """Each game's last stored read that has a call, in first-seen order.
+
+    `as_of` is the model cutoff (kickoff - 1h), not the time of the read, so
+    a model promotion leaves two rows with the same as_of. The later insert
+    (higher pred_id) is the later read and wins the tie."""
+    def key(r: Mapping[str, Any]) -> tuple[str, int]:
+        return (r["as_of"] or "", _pred_id(r))
+
     best: dict[str, Mapping[str, Any]] = {}
     for r in rows:
         if r["the_call"] is None:
             continue
         cur = best.get(r["game_id"])
-        if cur is None or (r["as_of"] or "") > (cur["as_of"] or ""):
+        if cur is None or key(r) > key(cur):
             best[r["game_id"]] = r
     return list(best.values())
+
+
+def _pred_id(r: Mapping[str, Any]) -> int:
+    try:
+        return int(r["pred_id"])
+    except (KeyError, IndexError, TypeError, ValueError):
+        return 0
 
 
 def scorecard_conn(conn: Any, league: str, *, today: str) -> dict[str, Any]:
@@ -90,7 +128,7 @@ def scorecard_conn(conn: Any, league: str, *, today: str) -> dict[str, Any]:
     won = lost = y_won = y_lost = 0
     staked = profit = 0.0
     for r in latest_per_game(store.pick_rows(conn, league)):
-        pick = main_pick(r["the_call"], r["bets"])
+        pick = stored_pick(r["pick"])
         if pick is None or r["actual_home"] is None or not r["home_team"]:
             continue
         outcome = grade_pick(pick, r["home_team"], r["away_team"],
@@ -108,14 +146,16 @@ def scorecard_conn(conn: Any, league: str, *, today: str) -> dict[str, Any]:
             staked += float(cost)
             profit += (1.0 - float(cost)) if hit else -float(cost)
     graded = won + lost
-    win_pct = round(100 * won / graded, 1) if graded else None
+    # Truncated, not rounded, and graded from the same number, so the card
+    # can never show "85.0%" beside a B.
+    win_pct = math.floor(1000 * won / graded) / 10 if graded else None
     return {
         "league": league,
         "graded": graded,
         "won": won,
         "lost": lost,
         "win_pct": win_pct,
-        "grade": letter(100 * won / graded) if graded else None,
+        "grade": letter(win_pct) if win_pct is not None else None,
         "staked": round(staked, 4),
         "profit": round(profit, 4),
         "per_100": round(profit / staked * 100, 2) if staked else None,

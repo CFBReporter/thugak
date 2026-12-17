@@ -114,7 +114,7 @@ export default function App() {
   useLayoutEffect(() => {
     const saved = listScroll.current
     if (picked || view !== 'slate' || !slate || !saved) return
-    if (saved.key === slateKey) window.scrollTo(0, saved.y)
+    window.scrollTo(0, saved.key === slateKey ? saved.y : 0)
     listScroll.current = null
   }, [picked, view, slate, slateKey])
 

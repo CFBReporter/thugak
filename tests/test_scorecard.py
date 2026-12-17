@@ -191,3 +191,79 @@ def test_list_games_marks_the_pick(db):
         conn.commit()
     rows = {g["game_id"]: g for g in asyncio.run(tools.list_games(L, day, prices="none", db=str(db)))["games"]}
     assert rows["p"]["pick"] == {"bet": "Pwins", "outcome": "WON"}
+
+
+# --------------------------------------------------------------------------
+# final-review fixes
+# --------------------------------------------------------------------------
+
+def test_two_versions_at_the_same_cutoff_count_the_newer_row(db):
+    """as_of is fixed per game (kickoff - 1h); a model promotion writes a
+    second row with the same as_of. The newer row is the last read."""
+    with store.connect(db) as conn:
+        _picked_game(conn, "v", "2026-11-11", home_won=True, calls=[])
+        home = "nba:vH"
+        for version, bet in (("v3", {**_bet(home, 0.50, "Away wins"), "subject_team": "nba:vA"}),
+                             ("v4", _bet(home, 0.40))):
+            store.save_prediction(conn, {
+                "game_id": "v", "league": L, "as_of": "2026-11-11T22:00:00+00:00",
+                "model_version": version, "pred_home_points": 105, "pred_away_points": 100,
+                "pred_spread": 5, "pred_total": 205, "matchup": "vA @ vH",
+                "slate_date": "2026-11-11", "home_team": home, "away_team": "nba:vA",
+            })
+            store.record_bets(conn, "v", "2026-11-11T22:00:00+00:00", bets=[bet],
+                              the_call=f"Bet {bet['bet']} at 0.40", model_version=version)
+        store.settle_predictions(conn, L)
+        conn.commit()
+        sc = scorecard_conn(conn, L, today="2026-11-20")
+    assert (sc["graded"], sc["won"]) == (1, 1)
+
+
+def test_grade_matches_the_percentage_shown(db):
+    with store.connect(db) as conn:
+        for i in range(113):
+            _picked_game(conn, f"r{i}", "2026-11-11", home_won=i < 96,
+                         calls=[("2026-11-11T22:00:00+00:00", lambda h: _bet(h, 0.40))])
+        store.settle_predictions(conn, L)
+        conn.commit()
+        sc = scorecard_conn(conn, L, today="2026-11-20")
+    # 96/113 = 84.96%: shown as 84.9, graded B -- never "85.0%" beside a B.
+    assert sc["win_pct"] == 84.9 and sc["grade"] == "B"
+
+
+def test_record_bets_stores_only_the_pick_for_the_scorecard(db):
+    with store.connect(db) as conn:
+        _picked_game(conn, "s", "2026-11-11", home_won=True,
+                     calls=[("2026-11-11T22:00:00+00:00", lambda h: _bet(h, 0.40))])
+        row = conn.execute("SELECT pick FROM predictions WHERE game_id='s'").fetchone()
+        assert json.loads(row["pick"])["bet"] == "Home wins"
+        store.settle_predictions(conn, L)
+        # The scorecard read carries the small pick, never the bets JSON.
+        assert "bets" not in store.pick_rows(conn, L)[0].keys()
+        # A later "do not bet" read clears the pick.
+        store.record_bets(conn, "s", "2026-11-11T22:00:00+00:00", bets=[],
+                          the_call="Do not bet this game.")
+        assert conn.execute("SELECT pick FROM predictions WHERE game_id='s'").fetchone()["pick"] is None
+
+
+def test_init_backfills_the_pick_on_old_rows(db):
+    with store.connect(db) as conn:
+        _picked_game(conn, "o", "2026-11-11", home_won=True,
+                     calls=[("2026-11-11T22:00:00+00:00", lambda h: _bet(h, 0.40))])
+        conn.execute("UPDATE predictions SET pick=NULL")
+        conn.execute("DELETE FROM meta WHERE key='pick_backfill'")
+        conn.commit()
+    store.init_db(db)
+    with store.connect(db) as conn:
+        assert json.loads(conn.execute("SELECT pick FROM predictions").fetchone()["pick"])["bet"] == "Home wins"
+
+
+def test_no_recording_once_a_game_has_started():
+    from datetime import datetime, timezone
+    now = datetime(2026, 11, 12, 1, 30, tzinfo=timezone.utc)
+    upcoming = {"start_time": "2026-11-12T02:00:00+00:00", "completed": 0, "home_score": None}
+    started = {"start_time": "2026-11-12T01:00:00+00:00", "completed": 0, "home_score": None}
+    final = {"start_time": "2026-11-11T20:00:00+00:00", "completed": 1, "home_score": 99}
+    assert tools.recording_allowed(upcoming, now=now) is True
+    assert tools.recording_allowed(started, now=now) is False
+    assert tools.recording_allowed(final, now=now) is False
