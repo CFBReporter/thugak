@@ -477,6 +477,36 @@ async def list_games(
             by_id = priced.get("prices") or {}
             from ..analysis import line_moves as moves_mod  # noqa: PLC0415
 
+            from ..model import scorecard as sc_mod  # noqa: PLC0415
+
+            picks = {
+                c["game_id"]: sc_mod.stored_picks(c["pick"])
+                for c in sc_mod.latest_per_game(
+                    store.latest_calls(conn, [r["game_id"] for r in rows])
+                )
+            }
+
+            def pick_for(r: Any) -> dict[str, Any] | None:
+                ps = picks.get(r["game_id"])
+                if not ps:
+                    return None
+                won = lost = pending = 0
+                for p in ps:
+                    if not (r["completed"] and r["home_score"] is not None):
+                        pending += 1
+                        continue
+                    o = sc_mod.grade_pick(
+                        p, r["home_team"], r["away_team"],
+                        r["home_score"], r["away_score"],
+                    )
+                    won += o == "WON"
+                    lost += o == "LOST"
+                return {
+                    "bets": [p["bet"] for p in ps],
+                    "won": won, "lost": lost,
+                    "outcome": sc_mod.game_outcome(won, lost, pending),
+                }
+
             hist: dict[str, list[Any]] = {}
             for h in store.line_history(conn, [r["game_id"] for r in rows]):
                 hist.setdefault(h["game_id"], []).append(h)
@@ -509,6 +539,9 @@ async def list_games(
                             store.team_label(conn, r["home_team"], short=True),
                             store.team_label(conn, r["away_team"], short=True),
                         )) if r["game_id"] in hist else 0,
+                        # The model's recommended bets, if any, and once
+                        # final how many won (the list's green highlight).
+                        "pick": pick_for(r),
                         **(by_id.get(r["game_id"]) or _no_prices()),
                     }
                 )
@@ -1212,6 +1245,22 @@ async def _snapshots_at(
     return out
 
 
+def recording_allowed(game: Any, *, now: datetime | None = None) -> bool:
+    """Only a read made before kickoff may be stored as the pre-game record.
+
+    Every write lands on the row keyed by kickoff - 1h, so a read during the
+    game (live in-game prices) or after it (the rewound lookback) would
+    otherwise overwrite the pick that was actually shown, and the scorecard
+    would grade that instead."""
+    if game["completed"] and game["home_score"] is not None:
+        return False
+    try:
+        start = asof.parse_ts(game["start_time"])
+    except (TypeError, ValueError):
+        return False
+    return (now or datetime.now(timezone.utc)) < start
+
+
 async def get_recommendation(
     league: str,
     game_id: str,
@@ -1259,6 +1308,8 @@ async def get_recommendation(
             # as of kickoff minus an hour either way; what changes is that
             # the injury feed is withheld and the prices are rewound.
             finished = bool(game["completed"]) and game["home_score"] is not None
+            # A started or finished game is never re-recorded; see above.
+            record = record and recording_allowed(game)
 
             impacts: dict[str, Any] = {}
             if get_league(league).reliable_injuries and not finished:

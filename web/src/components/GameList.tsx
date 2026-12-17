@@ -13,13 +13,32 @@ import { Empty } from './bits'
  * matching a ticker suffix in the browser would quietly show the wrong team's
  * price, or none. Side resolution belongs with the alias table.
  */
+/** PICK before the game; PICK ✓ / PICK ✗ when every bet hit or missed;
+ * PARTIAL won/total when the model's bets split. */
+function PickBadge({ pick }: { pick: NonNullable<GameRow['pick']> }) {
+  const n = pick.bets.length
+  const [cls, text] =
+    pick.outcome === 'WON'
+      ? ['hit', 'PICK \u2713']
+      : pick.outcome === 'LOST'
+        ? ['miss', 'PICK \u2717']
+        : pick.outcome === 'PARTIAL'
+          ? ['small', `PARTIAL ${pick.won}/${n}`]
+          : ['bet', n > 1 ? `PICK \u00d7${n}` : 'PICK']
+  return (
+    <span className={`badge ${cls}`} title={`Model pick${n > 1 ? 's' : ''}: ${pick.bets.join(' · ')}`}>
+      {text}
+    </span>
+  )
+}
+
 function Row({ game, onPick }: { game: GameRow; onPick: (g: GameRow) => void }) {
   const [awayScore, homeScore] = (game.score ?? '').split('-')
   const aw = awayScore ? Number(awayScore) : null
   const hm = homeScore ? Number(homeScore) : null
 
   return (
-    <button className="game" onClick={() => onPick(game)}>
+    <button className={`game${game.pick ? ' picked' : ''}`} onClick={() => onPick(game)}>
       <div className="game-teams">
         <div className="team-line">
           {game.completed && aw !== null ? (
@@ -65,6 +84,7 @@ function Row({ game, onPick }: { game: GameRow; onPick: (g: GameRow) => void }) 
           </div>
         </div>
 
+        {game.pick ? <PickBadge pick={game.pick} /> : null}
         {game.line_moves ? (
           <span className="badge small" title="A sportsbook line moved significantly since first seen">
             line moved

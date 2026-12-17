@@ -352,6 +352,8 @@ MIGRATIONS: tuple[tuple[str, str, str], ...] = (
     ("predictions", "bets", "TEXT"),
     ("predictions", "the_call", "TEXT"),
     ("predictions", "kalshi_money_usd", "REAL"),
+    # The recommended picks only (see migrations 0005).
+    ("predictions", "pick", "TEXT"),
     # Efficiency model (model/efficiency.py); see migrations 0003.
     ("games", "possessions", "REAL"),
 )
@@ -425,6 +427,29 @@ def _migrate(conn: sqlite3.Connection) -> list[str]:
 
 
 # Bumped when a backfill needs to run again.
+PICK_BACKFILL_VERSION = 2   # 2: a list of every recommended bet
+
+
+def _backfill_picks(conn: Any) -> list[str]:
+    """Fill `pick` on rows recorded before the column existed. Once only:
+    it reads the bets JSON of every picked row, which is what the column is
+    there to stop doing."""
+    if get_meta(conn, "pick_backfill") == PICK_BACKFILL_VERSION:
+        return []
+    from .model.scorecard import picks_json  # noqa: PLC0415
+
+    # Every picked row, not only empty ones: a version bump re-derives them.
+    rows = conn.execute(
+        "SELECT pred_id, the_call, bets FROM predictions "
+        "WHERE the_call LIKE 'Bet %'"
+    ).fetchall()
+    updates = [(picks_json(r["the_call"], r["bets"]), r["pred_id"]) for r in rows]
+    updates = [u for u in updates if u[0] is not None]
+    conn.executemany("UPDATE predictions SET pick=? WHERE pred_id=?", updates)
+    put_meta(conn, "pick_backfill", PICK_BACKFILL_VERSION)
+    return [f"predictions.pick backfilled ({len(updates)} rows)"] if updates else []
+
+
 SLATE_BACKFILL_VERSION = 1
 
 
@@ -474,6 +499,7 @@ def init_db(path: Path | str = DB_PATH) -> list[str]:
             conn.execute(stmt)
         applied += _dedupe_predictions(conn)
         applied += _backfill_prediction_context(conn)
+        applied += _backfill_picks(conn)
         n = _backfill_slate_dates(conn)
         if n:
             applied.append(f"games.slate_date backfilled ({n} rows, Central)")
@@ -499,6 +525,7 @@ def _init_postgres() -> list[str]:
         applied = [f"migration {v}" for v in db.apply_migrations(conn)]
         applied += _dedupe_predictions(conn)
         applied += _backfill_prediction_context(conn)
+        applied += _backfill_picks(conn)
         n = _backfill_slate_dates(conn)
         if n:
             applied.append(f"games.slate_date backfilled ({n} rows, Central)")
@@ -1366,14 +1393,21 @@ def record_bets(
     serves a settled market's candles today, that is their retention policy
     rather than a guarantee. A price nobody kept is a bet nobody can grade.
     """
+    from .model.scorecard import picks_json  # noqa: PLC0415
+
+    # The pick follows the call: a new call sets (or clears) it, no call
+    # leaves both as they were.
+    has_call = 1 if the_call is not None else 0
     conn.execute(
         """UPDATE predictions
              SET bets=?, the_call=COALESCE(?, the_call),
+                 pick=CASE WHEN ?=1 THEN ? ELSE pick END,
                  kalshi_money_usd=COALESCE(?, kalshi_money_usd)
            WHERE game_id=? AND as_of=? AND COALESCE(model_version,'')=?""",
         (
-            json.dumps(bets), the_call, money_usd,
-            game_id, as_of, model_version,
+            json.dumps(bets), the_call,
+            has_call, picks_json(the_call, bets) if has_call else None,
+            money_usd, game_id, as_of, model_version,
         ),
     )
 
@@ -1437,6 +1471,52 @@ def settled_predictions(
         lambda: list(conn.execute(sql, args)),
     )
     return list(rows)
+
+
+def games_with_predictions(conn: Any, game_ids: list[str]) -> set[str]:
+    """Which of these games already have at least one stored prediction.
+
+    Reads only game_id, so it costs almost nothing in egress."""
+    if not game_ids:
+        return set()
+    marks = ",".join("?" * len(game_ids))
+    rows = conn.execute(
+        f"SELECT DISTINCT game_id FROM predictions WHERE game_id IN ({marks})",
+        list(game_ids),
+    ).fetchall()
+    return {r["game_id"] for r in rows}
+
+
+def pick_rows(conn: Any, league: str, slate_date: str) -> list[Any]:
+    """One slate's predictions that carry a call, settled or not, for the
+    daily pick scorecard.
+
+    Every read with a call is returned, not only "Bet ..." ones: a game whose
+    last read said not to bet must not count an earlier pick. Reads the small
+    `pick` column, never the `bets` JSON (most of a row's size)."""
+    return list(conn.execute(
+        """SELECT pred_id, game_id, as_of, slate_date, the_call, pick,
+                  home_team, away_team, actual_home, actual_away
+             FROM predictions
+            WHERE league=? AND the_call IS NOT NULL
+              AND COALESCE(slate_date, substr(as_of, 1, 10)) = ?""",
+        (league, slate_date),
+    ))
+
+
+def latest_calls(conn: Any, game_ids: list[str]) -> list[Any]:
+    """Every stored read with a call for these games (the slate's picks).
+
+    The small `pick` column only, to keep the slate read small."""
+    if not game_ids:
+        return []
+    marks = ",".join("?" * len(game_ids))
+    return list(conn.execute(
+        f"""SELECT pred_id, game_id, as_of, the_call, pick
+              FROM predictions
+             WHERE the_call IS NOT NULL AND game_id IN ({marks})""",
+        list(game_ids),
+    ))
 
 
 def predictions_for(conn: sqlite3.Connection, game_id: str) -> list[sqlite3.Row]:

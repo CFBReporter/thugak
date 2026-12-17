@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { api, useAsync } from './api'
 import { prettyDate, shiftDate } from './format'
 import { GameDetail } from './components/GameDetail'
@@ -97,6 +97,26 @@ export default function App() {
   )
 
   const tz = health.data?.timezone ?? 'CT'
+
+  // Where the list was scrolled when a game was opened, so the back arrow
+  // returns to that game rather than the top. Keyed by league and date: a
+  // different slate opens at the top.
+  const slateKey = `${league}|${activeDate}`
+  const listScroll = useRef<{ key: string; y: number } | null>(null)
+
+  function openGame(g: GameRow) {
+    listScroll.current = { key: slateKey, y: window.scrollY }
+    setPicked(g)
+    window.scrollTo(0, 0)
+  }
+
+  // Before paint, so the list never flashes at the top first.
+  useLayoutEffect(() => {
+    const saved = listScroll.current
+    if (picked || view !== 'slate' || !slate || !saved) return
+    window.scrollTo(0, saved.key === slateKey ? saved.y : 0)
+    listScroll.current = null
+  }, [picked, view, slate, slateKey])
 
   function pickLeague(key: string) {
     setLeague(key)
@@ -237,7 +257,7 @@ export default function App() {
             data={slate}
             pricesLoading={prices.loading}
             pricesError={prices.error}
-            onPick={setPicked}
+            onPick={openGame}
           />
         ) : null}
       </main>

@@ -11,6 +11,7 @@ import type {
   ModelRun,
   PricesResponse,
   RecommendationResponse,
+  Scorecard,
 } from './types'
 
 /** Thrown with the server's own explanation, so the UI can show the reason. */
@@ -103,6 +104,9 @@ export const api = {
     get<{ games: GradedGame[]; summary: Accuracy }>('model/record', { league }, signal),
   modelAccuracy: (league: string, signal?: AbortSignal) =>
     get<ModelAccuracy>('model/accuracy', { league }, signal),
+  /** How often the model's main picks win, graded A-F. */
+  modelScorecard: (league: string, signal?: AbortSignal) =>
+    get<Scorecard>('model/scorecard', { league }, signal),
   /** Every ladder strike for a game, scored against the model. */
   edges: (league: string, gameId: string, signal?: AbortSignal) =>
     get<EdgesResponse>('edges', { league, game_id: gameId }, signal),

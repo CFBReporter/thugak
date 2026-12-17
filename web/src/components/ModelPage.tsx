@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { api, useAsync } from '../api'
-import type { Accuracy, AccuracyWeek, GradedGame, ModelOverview, ModelRun } from '../types'
+import { prettyDate } from '../format'
+import type { Accuracy, AccuracyWeek, GradedGame, ModelOverview, ModelRun, Scorecard } from '../types'
 import { Card, Empty, Failed, Skeletons } from './bits'
 
 /**
@@ -193,6 +194,50 @@ function AccuracyChart({ weeks }: { weeks: AccuracyWeek[] }) {
   )
 }
 
+function money(x: number): string {
+  return `${x < 0 ? '\u2212' : '+'}$${Math.abs(x).toFixed(2)}`
+}
+
+/** Today's report card: how the model's picks did on today's slate. */
+function ScorecardCard({ league, s }: { league: string; s: Scorecard | null }) {
+  const tone = (g: string | null) =>
+    g === 'A' || g === 'B' ? 'good' : g === 'C' ? 'mid' : g ? 'bad' : ''
+  const toPlay = (n: number) => `${n} bet${n === 1 ? '' : 's'} still to play`
+  return (
+    <Card title={`${league.toUpperCase()} pick report card -- ${s ? prettyDate(s.date) : 'today'}`}>
+      {!s ? (
+        <Skeletons n={1} />
+      ) : s.graded === 0 ? (
+        <div className="m-line faint">
+          {s.pending
+            ? `No graded bets yet today -- ${toPlay(s.pending)}. The grade fills in each hour as games finish.`
+            : 'No recommended bets on today\u2019s slate.'}
+        </div>
+      ) : (
+        <div className="sc">
+          <div className={`sc-grade ${tone(s.grade)}`} aria-label={`Grade ${s.grade}`}>
+            {s.grade}
+          </div>
+          <div className="m-stats">
+            <Stat k="Bets won" v={`${s.win_pct}%`} sub={`${s.won} of ${s.graded} final`} />
+            <Stat
+              k="Money"
+              v={s.per_100 === null ? '--' : money(s.per_100)}
+              sub="per $100 staked today"
+            />
+            <Stat k="Still to play" v={`${s.pending}`} sub="added as they finish" />
+          </div>
+        </div>
+      )}
+      <div className="m-line faint">
+        Today only, updated every hour. Every bet the model recommends counts on its own, so a
+        game with two picks that split adds one win and one loss. Games it said not to bet are
+        left out. A 85%+ · B 70% · C 55% · D 40% · F below 40%.
+      </div>
+    </Card>
+  )
+}
+
 function Log({ runs }: { runs: ModelRun[] }) {
   if (!runs.length) {
     return (
@@ -289,6 +334,7 @@ export function ModelPage({ league }: { league: string }) {
   const accuracy = useAsync((s) => api.modelAccuracy(league, s), [league])
   const log = useAsync((s) => api.modelLog(league, s), [league])
   const record = useAsync((s) => api.modelRecord(league, s), [league])
+  const scorecard = useAsync((s) => api.modelScorecard(league, s), [league])
 
   if (overview.loading) return <Skeletons n={3} />
   if (overview.error) return <Failed error={overview.error} status={overview.status} />
@@ -298,6 +344,11 @@ export function ModelPage({ league }: { league: string }) {
 
   return (
     <div className="model-page">
+      {scorecard.error ? (
+        <Failed error={scorecard.error} status={scorecard.status} />
+      ) : (
+        <ScorecardCard league={league} s={scorecard.data} />
+      )}
       <HowItWorks />
       <Current o={o} />
       <Card title="Accuracy by week">

@@ -220,6 +220,17 @@ h1 { font-size: 22px; font-weight: 800; letter-spacing: -0.02em; }
   transition: background .12s, border-color .12s, transform .12s;
 }
 .game:hover { background: var(--surface-hover); border-color: var(--line-strong); }
+/* A game the model has a pick on: green outline, kept on hover. */
+.game.picked,
+.game.picked:hover { border-color: var(--yes-line); box-shadow: inset 0 0 0 1px var(--yes-line); background: var(--yes-tint); }
+
+/* Pick scorecard (Model page) */
+.sc { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
+.sc-grade { font-size: 56px; font-weight: 800; line-height: 1; min-width: 64px; text-align: center; }
+.sc-grade.good { color: var(--yes-hot); }
+.sc-grade.mid { color: var(--warn); }
+.sc-grade.bad { color: var(--no-hot); }
+.sc .m-stats { flex: 1; }
 .game:active { transform: scale(.996); }
 
 .game-teams { display: grid; gap: 3px; min-width: 0; }

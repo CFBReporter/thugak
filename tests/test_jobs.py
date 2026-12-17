@@ -37,14 +37,35 @@ def _g(gid, start, completed, hs=None, aws=None):
     }
 
 
-def test_record_window_picks_only_games_starting_soon(db):
+def test_record_window_picks_games_starting_soon_or_unrecorded(db):
     now = datetime(2026, 11, 19, 22, 0, tzinfo=timezone.utc)
     with store.connect(db) as conn:
         store.upsert_game(conn, _g("soon", "2026-11-20T00:30:00+00:00", 0))
         store.upsert_game(conn, _g("later", "2026-11-20T03:30:00+00:00", 0))
         store.upsert_game(conn, _g("done", "2026-11-19T20:00:00+00:00", 1, 100, 90))
         conn.commit()
-        assert jobs.games_to_record(conn, L, "2026-11-19", now=now) == ["soon"]
+        # "later" is 5.5 h out with no prediction yet, so it is recorded early.
+        assert jobs.games_to_record(conn, L, "2026-11-19", now=now) == ["soon", "later"]
+
+
+def test_unrecorded_game_within_a_day_is_recorded_early(db):
+    now = datetime(2026, 11, 19, 15, 0, tzinfo=timezone.utc)
+    with store.connect(db) as conn:
+        store.upsert_game(conn, _g("sun", "2026-11-20T01:00:00+00:00", 0))   # 10 h out
+        store.upsert_game(conn, _g("far", "2026-11-20T18:00:00+00:00", 0))   # 27 h out
+        conn.commit()
+        assert jobs.games_to_record(conn, L, "2026-11-19", now=now) == ["sun"]
+
+
+def test_recorded_game_waits_for_the_refresh_window(db):
+    now = datetime(2026, 11, 19, 15, 0, tzinfo=timezone.utc)
+    with store.connect(db) as conn:
+        store.upsert_game(conn, _g("sun", "2026-11-20T01:00:00+00:00", 0))
+        store.save_prediction(conn, {"game_id": "sun", "league": L,
+                                     "as_of": "2026-11-19T14:00:00+00:00",
+                                     "model_version": "v1"})
+        conn.commit()
+        assert jobs.games_to_record(conn, L, "2026-11-19", now=now) == []
 
 
 def test_box_scores_only_for_finished_games_without_one(db):

@@ -206,3 +206,13 @@ async def accuracy(league: str, *, db: str = str(DB_PATH)) -> dict[str, Any]:
     store.init_db(db)
     with store.connect(db, readonly=True) as conn:
         return accuracy_conn(conn, league)
+
+
+async def scorecard(league: str, *, db: str = str(DB_PATH)) -> dict[str, Any]:
+    """Today's pick scorecard for one league (see model.scorecard)."""
+    from ..localtime import today_local  # noqa: PLC0415
+    from .scorecard import scorecard_conn  # noqa: PLC0415
+
+    store.init_db(db)
+    with store.connect(db, readonly=True) as conn:
+        return scorecard_conn(conn, league, today=today_local().isoformat())

@@ -126,6 +126,7 @@ async def build(out: Path) -> dict[str, int]:
         write(data_path(out, "model/log", league=league), await report.log(league))
         write(data_path(out, "model/record", league=league), await report.record(league))
         write(data_path(out, "model/accuracy", league=league), await report.accuracy(league))
+        write(data_path(out, "model/scorecard", league=league), await report.scorecard(league))
     write(data_path(out, "model"), await report.overview(None))
     write(data_path(out, "model/log"), await report.log(None))
     return counts
