@@ -202,7 +202,10 @@ function money(x: number): string {
 function ScorecardCard({ league, s }: { league: string; s: Scorecard | null }) {
   const tone = (g: string | null) =>
     g === 'A' || g === 'B' ? 'good' : g === 'C' ? 'mid' : g ? 'bad' : ''
-  const toPlay = (n: number) => `${n} bet${n === 1 ? '' : 's'} still to play`
+  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`
+  const toPlay = (n: number) => `${plural(n, 'pick')} still to play`
+  const across = (x: Scorecard) =>
+    `${plural(x.graded + x.pending, 'pick')} across ${plural(x.slate_games, 'game')} today`
   return (
     <Card title={`${league.toUpperCase()} pick report card -- ${s ? prettyDate(s.date) : 'today'}`}>
       {!s ? (
@@ -210,7 +213,7 @@ function ScorecardCard({ league, s }: { league: string; s: Scorecard | null }) {
       ) : s.graded === 0 ? (
         <div className="m-line faint">
           {s.pending
-            ? `No graded bets yet today -- ${toPlay(s.pending)}. The grade fills in each hour as games finish.`
+            ? `No graded picks yet today -- ${toPlay(s.pending)} (${across(s)}). The grade fills in each hour as games finish.`
             : 'No recommended bets on today\u2019s slate.'}
         </div>
       ) : (
@@ -225,7 +228,7 @@ function ScorecardCard({ league, s }: { league: string; s: Scorecard | null }) {
               v={s.per_100 === null ? '--' : money(s.per_100)}
               sub="per $100 staked today"
             />
-            <Stat k="Still to play" v={`${s.pending}`} sub="added as they finish" />
+            <Stat k="Picks still to play" v={`${s.pending}`} sub={across(s)} />
           </div>
         </div>
       )}

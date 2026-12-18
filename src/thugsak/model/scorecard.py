@@ -126,6 +126,64 @@ def grade_pick(
     return "WON" if won else "LOST"
 
 
+def _profit_per_100(cost: Any, outcome: str | None) -> float | None:
+    if cost is None or outcome not in ("WON", "LOST"):
+        return None
+    c = float(cost)
+    return round(100 * ((1.0 - c) if outcome == "WON" else -c), 2)
+
+
+def saved_view(
+    the_call: str | None, bets_json: str | list | None,
+    home_team: str, away_team: str, home_score: int, away_score: int,
+) -> dict[str, Any] | None:
+    """A finished game as the model actually called it before tip-off.
+
+    The game page, the slate badge and the report card all read the same
+    saved call, so they cannot disagree. Returns None when nothing was saved
+    (the page then falls back to rebuilding the call from price history).
+    `slots` maps each saved bet's slot to it plus its outcome, for the table.
+    """
+    if the_call is None or bets_json is None:
+        return None
+    try:
+        bets = json.loads(bets_json) if isinstance(bets_json, str) else bets_json
+    except ValueError:
+        return None
+    if not isinstance(bets, list):
+        return None
+
+    def grade(b: Mapping[str, Any]) -> str:
+        if b.get("recommendation") not in (BET, SMALL):
+            return "not recommended"
+        return grade_pick(b, home_team, away_team, home_score, away_score) or "could not grade"
+
+    picks = []
+    for b in recommended_picks(the_call, bets):
+        outcome = grade(b)
+        picks.append({
+            "bet": b["bet"], "outcome": outcome, "all_in_cost": b.get("all_in_cost"),
+            "profit_per_100_contracts_usd": _profit_per_100(b.get("all_in_cost"), outcome),
+        })
+    graded = [p for p in picks if p["outcome"] in ("WON", "LOST")]
+    if not graded:
+        summary = "No bet was recommended on this game, so there is nothing to grade."
+    else:
+        won = sum(p["outcome"] == "WON" for p in graded)
+        profit = sum(p["profit_per_100_contracts_usd"] or 0.0 for p in graded)
+        summary = (f"{won} of {len(graded)} recommended bet(s) won, "
+                   f"${profit:+,.2f} per 100 contracts each.")
+    slots = {}
+    for b in bets:
+        if isinstance(b, dict) and b.get("slot"):
+            outcome = grade(b)
+            slots[b["slot"]] = {
+                **b, "outcome": outcome,
+                "profit_per_100_contracts_usd": _profit_per_100(b.get("all_in_cost"), outcome),
+            }
+    return {"the_call": the_call, "picks": picks, "bets_graded": summary, "slots": slots}
+
+
 def latest_per_game(rows: Iterable[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
     """Each game's last stored read that has a call, in first-seen order.
 
@@ -161,8 +219,10 @@ def scorecard_conn(conn: Any, league: str, *, today: str) -> dict[str, Any]:
     """
     won = lost = pending = 0
     staked = profit = 0.0
+    picked_games = 0
     for r in latest_per_game(store.pick_rows(conn, league, today)):
         picks = stored_picks(r["pick"])
+        picked_games += bool(picks)
         if r["actual_home"] is None or not r["home_team"]:
             pending += len(picks)
             continue
@@ -194,4 +254,6 @@ def scorecard_conn(conn: Any, league: str, *, today: str) -> dict[str, Any]:
         "staked": round(staked, 4),
         "profit": round(profit, 4),
         "per_100": round(profit / staked * 100, 2) if staked else None,
+        "picked_games": picked_games,
+        "slate_games": store.slate_game_count(conn, league, today),
     }
