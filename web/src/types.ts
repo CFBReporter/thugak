@@ -416,4 +416,6 @@ export interface Scorecard {
   profit: number
   /** Profit per $100 staked at the all-in prices recorded. */
   per_100: number | null
+  picked_games: number
+  slate_games: number
 }

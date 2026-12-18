@@ -336,3 +336,89 @@ def test_no_recording_once_a_game_has_started():
     assert tools.recording_allowed(upcoming, now=now) is True
     assert tools.recording_allowed(started, now=now) is False
     assert tools.recording_allowed(final, now=now) is False
+
+
+# --------------------------------------------------------------------------
+# a finished game shows the call saved before tip-off, not a rebuilt one
+# --------------------------------------------------------------------------
+
+from thugsak.model.scorecard import saved_view  # noqa: E402
+
+OVER = {"slot": "total", "recommendation": "BET", "bet": "Over 144.5", "price": 0.47,
+        "all_in_cost": 0.4875, "edge": 0.0357, "required_edge": 0.03, "ticker": "T-OV",
+        "kind": "total", "side": "yes", "threshold": 144.5, "subject_team": "ncaamb:NEB"}
+SPREAD_NO = {"slot": "spread_home", "recommendation": "NO", "bet": "NEB by over 16.5",
+             "price": 0.93, "all_in_cost": 0.9346, "edge": -0.085, "required_edge": 0.03,
+             "ticker": "T-SP", "kind": "spread", "side": "yes", "threshold": 16.5,
+             "subject_team": "ncaamb:NEB"}
+NEB_CALL = ("Bet Over 144.5 at 0.47 (0.487 all-in) -- full stake. "
+            "Edge +3.6% after fees against a bar of 3%.")
+
+
+def test_saved_view_grades_the_saved_pick():
+    v = saved_view(NEB_CALL, json.dumps([SPREAD_NO, OVER]),
+                   "ncaamb:NEB", "ncaamb:MSM", 105, 47)
+    assert v["the_call"] == NEB_CALL
+    assert v["picks"] == [{"bet": "Over 144.5", "outcome": "WON", "all_in_cost": 0.4875,
+                           "profit_per_100_contracts_usd": 51.25}]
+    assert v["bets_graded"] == "1 of 1 recommended bet(s) won, $+51.25 per 100 contracts each."
+    assert v["slots"]["total"]["outcome"] == "WON"
+    assert v["slots"]["total"]["price"] == 0.47
+    assert v["slots"]["spread_home"]["outcome"] == "not recommended"
+
+
+def test_saved_view_of_a_no_bet_call():
+    v = saved_view("Do not bet this game.", json.dumps([SPREAD_NO]),
+                   "ncaamb:NEB", "ncaamb:MSM", 105, 47)
+    assert v["picks"] == []
+    assert v["bets_graded"] == "No bet was recommended on this game, so there is nothing to grade."
+
+
+def test_saved_view_is_none_without_a_saved_call():
+    assert saved_view(None, json.dumps([OVER]), "h", "a", 1, 0) is None
+    assert saved_view(NEB_CALL, None, "h", "a", 1, 0) is None
+
+
+def test_finished_game_view_uses_the_saved_call():
+    rebuilt = {
+        "the_call": "Do not bet this game. None of the five clears its bar.",
+        "best_bet": None, "headline": "No bet worth placing",
+        "longshots": [{"bet": "rebuilt longshot"}],
+        "bets_graded": "No bet was recommended on this game, so there is nothing to grade.",
+        "lookback_note": "rebuilt",
+        "bets": [
+            {"slot": "total", "recommendation": "NO", "bet": None, "price": 0.61,
+             "all_in_cost_after_fees": 0.6267, "edge_after_fees": 0.016, "why": "only +1.6%",
+             "outcome": "not recommended", "ev_per_100_contracts_usd": 1.0},
+            {"slot": "moneyline_home", "recommendation": "NO", "bet": None, "why": "no price",
+             "outcome": "not recommended"},
+        ],
+    }
+    v = saved_view(NEB_CALL, [SPREAD_NO, OVER], "ncaamb:NEB", "ncaamb:MSM", 105, 47)
+    out = tools.apply_saved_call(rebuilt, v, saved_at="Thu Dec 17, 5:00 PM CST")
+    assert out["the_call"] == NEB_CALL
+    assert out["bets_graded"].startswith("1 of 1")
+    assert out["longshots"] == []
+    assert out["best_bet"]["bet"] == "Over 144.5"
+    assert "5:00 PM" in out["best_bet"]["why"] and "WON" in out["best_bet"]["why"]
+    total = next(b for b in out["bets"] if b["slot"] == "total")
+    assert (total["recommendation"], total["bet"], total["price"], total["outcome"]) == \
+        ("BET", "Over 144.5", 0.47, "WON")
+    assert total["ev_per_100_contracts_usd"] is None
+    ml = next(b for b in out["bets"] if b["slot"] == "moneyline_home")
+    assert ml["why"] == "no price"          # no saved row for this slot: left as is
+    assert "saved before tip-off" in out["lookback_note"]
+
+
+def test_scorecard_counts_games_on_the_slate(db):
+    with store.connect(db) as conn:
+        _picked_game(conn, "a", "2026-11-11", home_won=True,
+                     calls=[("2026-11-11T22:00:00+00:00", lambda h: _bet(h, 0.40))])
+        _picked_game(conn, "b", "2026-11-11", home_won=True,
+                     calls=[("2026-11-11T22:00:00+00:00", None)])
+        _picked_game(conn, "c", "2026-11-11", home_won=True, calls=[])
+        store.settle_predictions(conn, L)
+        conn.commit()
+        sc = scorecard_conn(conn, L, today="2026-11-11")
+    assert sc["slate_games"] == 3
+    assert sc["picked_games"] == 1

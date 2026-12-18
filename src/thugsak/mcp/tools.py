@@ -1245,6 +1245,82 @@ async def _snapshots_at(
     return out
 
 
+def apply_saved_call(
+    resp: dict[str, Any], view: dict[str, Any], *, saved_at: str
+) -> dict[str, Any]:
+    """Show a finished game as the model called it before tip-off.
+
+    The lookback otherwise rebuilds the call from Kalshi's hourly candles,
+    which can pick a different line or price than the one that actually
+    stood -- so the page could say "no bet" on a game the report card graded
+    as a winning pick. The saved call is what the model said; it wins.
+    """
+    out = dict(resp)
+    out["the_call"] = view["the_call"]
+    out["bets_graded"] = view["bets_graded"]
+    out["longshots"] = []
+    picks = view["picks"]
+    out["headline"] = (
+        f"{len(picks)} bet(s) recommended before tip-off." if picks
+        else "No bet worth placing on this game."
+    )
+    main = picks[0] if picks else None
+    saved_main = view["slots"].get(
+        next((k for k, b in view["slots"].items() if main and b.get("bet") == main["bet"]), ""),
+        {},
+    )
+    out["best_bet"] = (
+        {
+            "label": saved_main.get("label"),
+            "bet": main["bet"],
+            "kalshi_ticker": saved_main.get("ticker"),
+            "price": saved_main.get("price"),
+            "all_in_cost_after_fees": main["all_in_cost"],
+            "edge_after_fees": saved_main.get("edge"),
+            "edge_required_at_this_money": saved_main.get("required_edge"),
+            "why": f"The model's call as of {saved_at}, an hour before tip-off. Result: {main['outcome']}.",
+        }
+        if main else None
+    )
+    rows = []
+    for row in resp.get("bets") or []:
+        saved = view["slots"].get(row.get("slot"))
+        if saved is None:
+            rows.append(row)
+            continue
+        actionable = saved.get("recommendation") not in (None, "NO")
+        edge, need = saved.get("edge"), saved.get("required_edge")
+        why = f"Saved before tip-off: {saved.get('recommendation')}"
+        if saved.get("price") is not None:
+            why += f" at {saved['price']:.2f}"
+        else:
+            why += " -- Kalshi had no tradeable price"
+        if edge is not None and need is not None:
+            why += f", edge {edge:+.1%} after fees against a bar of {need:.0%}"
+        rows.append({
+            **row,
+            "recommendation": saved.get("recommendation"),
+            "bet": saved.get("bet") if actionable else None,
+            "kalshi_ticker": saved.get("ticker"),
+            "price": saved.get("price"),
+            "all_in_cost_after_fees": saved.get("all_in_cost"),
+            "edge_after_fees": edge,
+            "edge_required_at_this_money": need,
+            "ev_per_100_contracts_usd": None,
+            "why": why + ".",
+            "longshot": False,
+            "outcome": saved["outcome"],
+            "profit_per_100_contracts_usd": saved["profit_per_100_contracts_usd"],
+        })
+    out["bets"] = rows
+    out["lookback_note"] = (
+        "The call and the bets are the ones saved before tip-off, graded "
+        "against the final score. The predicted score is rebuilt as of one "
+        "hour before tip-off."
+    )
+    return out
+
+
 def recording_allowed(game: Any, *, now: datetime | None = None) -> bool:
     """Only a read made before kickoff may be stored as the pre-game record.
 
@@ -1455,7 +1531,17 @@ async def get_recommendation(
                 store.settle_predictions(conn, league)
 
             actual = None
+            saved = None
             if finished:
+                from ..model import scorecard as scorecard_mod  # noqa: PLC0415
+
+                row = store.saved_call(conn, game_id)
+                if row is not None:
+                    saved = (scorecard_mod.saved_view(
+                        row["the_call"], row["bets"],
+                        game["home_team"], game["away_team"],
+                        int(game["home_score"]), int(game["away_score"]),
+                    ), fmt_datetime(row["as_of"]))
                 actual = lookback_mod.Actual(
                     home_team=game["home_team"], away_team=game["away_team"],
                     home_label=store.team_label(conn, game["home_team"], short=True),
@@ -1475,7 +1561,7 @@ async def get_recommendation(
             store.line_history(_rc, [game_id]),
             store.team_label(_rc, pred.home_team), store.team_label(_rc, pred.away_team),
         )
-    return {
+    resp = {
         "game_id": game_id,
         "league": league,
         "matchup": (
@@ -1670,6 +1756,9 @@ async def get_recommendation(
             if actual else {}
         ),
     }
+    if saved and saved[0] is not None:
+        resp = apply_saved_call(resp, saved[0], saved_at=saved[1])
+    return resp
 
 
 async def get_track_record(

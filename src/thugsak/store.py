@@ -1504,6 +1504,26 @@ def pick_rows(conn: Any, league: str, slate_date: str) -> list[Any]:
     ))
 
 
+def slate_game_count(conn: Any, league: str, slate_date: str) -> int:
+    """How many games are on a league's slate for this (Central) date."""
+    row = conn.execute(
+        "SELECT COUNT(*) AS n FROM games WHERE league=? AND slate_date=?",
+        (league, slate_date),
+    ).fetchone()
+    return int(row["n"] if row else 0)
+
+
+def saved_call(conn: Any, game_id: str) -> Any:
+    """The last call saved for a game before tip-off, with its five bets
+    (one game's `bets` JSON), or None if none was saved."""
+    return conn.execute(
+        """SELECT pred_id, as_of, the_call, bets FROM predictions
+            WHERE game_id=? AND the_call IS NOT NULL AND bets IS NOT NULL
+            ORDER BY as_of DESC, pred_id DESC LIMIT 1""",
+        (game_id,),
+    ).fetchone()
+
+
 def latest_calls(conn: Any, game_ids: list[str]) -> list[Any]:
     """Every stored read with a call for these games (the slate's picks).
 
